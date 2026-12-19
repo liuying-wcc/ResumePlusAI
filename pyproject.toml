@@ -1,0 +1,32 @@
+[project]
+name = "resumeplusai"
+version = "0.1.0"
+description = "Add your description here"
+authors = [
+    { name = "Camelia", email = "15376206051@163.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6,<7",
+    "fastapi[standard]>=0.166.0",
+    "uvicorn>=0.56.0",
+    "langchain>=1,<2",
+    "langchain-core>=1,<2",
+    "langchain-openai>=1,<2",
+    "openai>=2,<4",
+    "langchain-qwq==0.4.0",
+    "langchain-deepseek==1.2.1",
+    "sqlalchemy[asyncio]>=2,<3",
+    "asyncmy>=0.2",
+    "pydantic-settings>=2",
+    "httpx>=0.28",
+    "cryptography>=51.0.1",
+    "tokenizers>=1.0.0",
+]
+
+[project.scripts]
+resumeplusai = "resumeplusai:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"

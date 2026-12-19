@@ -1,0 +1,114 @@
+# 价格核实日作为本地版本起点，非供应商首次发布时间。实时文本调用，人民币/百万 Token。
+default_model: DS_V41_FLASH
+version: "2026-12-17"
+effective_from: "2026-12-17T00:00:00+08:00"
+timezone: Asia/Shanghai
+unit: 1000000
+currency: CNY
+peak: [["09:00", "12:00"], ["14:00", "18:00"]]
+# 国务院办公厅放假安排。周末即使调休也按空闲价，缺年份不推断工作日高峰价。
+# https://www.beijing.gov.cn/cs/gncs/zcwj/202603/t20260327_4568275.html
+# https://www.shyp.gov.cn/shypq/xwzx-gwyxx/20261123/517288.html
+holidays:
+  2026: ["01-01/01-03", "02-15/02-23", "04-04/04-06", "05-01/05-05", "06-19/06-21", "09-25/09-27", "10-01/10-07"]
+  2027: ["01-01/01-03", "02-05/02-13", "04-03/04-05", "05-01/05-05", "06-09/06-09", "09-15/09-15", "10-01/10-07"]
+providers:
+  DEEPSEEK:
+    base_url: https://api.deepseek.com
+    region: CN
+    protocol: openai_chat
+  QWEN:
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    region: cn-beijing
+    protocol: openai_chat
+  GLM:
+    base_url: https://open.bigmodel.cn/api/paas/v4/
+    region: CN
+    protocol: openai_chat
+
+# max_output_tokens 是项目的请求预算。未启用显式缓存创建和 Batch。
+models:
+  - code: DS_V41_FLASH
+    name: DeepSeek-V4.1-Flash
+    model_id: deepseek-flash
+    version: DeepSeek-V4.1-Flash-1214
+    provider: DEEPSEEK
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 16384
+    source: https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+    tiers:
+      - peak: {input: "2", cache_read: "0.04", output: "8"}
+        off_peak: {input: "1", cache_read: "0.02", output: "4"}
+  - code: DS_V4_PRO
+    name: DeepSeek-V4-Pro
+    model_id: deepseek-v4-pro
+    version: DeepSeek-V4-Pro-0813
+    provider: DEEPSEEK
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 16384
+    source: https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+    tiers:
+      - peak: {input: "9", cache_read: "0.30", output: "27"}
+        off_peak: {input: "4.5", cache_read: "0.15", output: "13.5"}
+  - code: QWEN4_MAX
+    name: Qwen4-Max
+    model_id: qwen4-max
+    provider: QWEN
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 16384
+    source: https://www.qianwenai.com/models/qwen4-max?region=cn-beijing
+    tiers:
+      - standard: {input: "10", cache_read: "0.5", output: "30"}
+  - code: QWEN38_MAX
+    name: Qwen3.8-Max
+    model_id: qwen3.8-max
+    provider: QWEN
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 16384
+    source: https://www.qianwenai.com/models/qwen3.8-max?region=cn-beijing
+    tiers:
+      - standard: {input: "12", cache_read: "1.5", output: "36"}
+  - code: QWEN38_FLASH
+    name: Qwen3.8-Flash
+    model_id: qwen3.8-flash
+    provider: QWEN
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 16384
+    source: https://www.qianwenai.com/models/qwen3.8-flash?region=cn-beijing
+    tiers:
+      - standard: {input: "0.8", cache_read: "0.1", output: "2.7"}
+  - code: GLM54
+    name: GLM-5.4
+    model_id: glm-5.4
+    provider: GLM
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 16384
+    source: https://docs.bigmodel.cn/cn/guide/start/pricing
+    tiers:
+      - standard: {input: "8", cache_read: "2", output: "28"}
+  - code: GLM53
+    name: GLM-5.3
+    model_id: glm-5.3
+    provider: GLM
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 16384
+    source: https://docs.bigmodel.cn/cn/guide/start/pricing
+    tiers:
+      - standard: {input: "8", cache_read: "2", output: "28"}
+  - code: GLM53_FLASH
+    name: GLM-5.3-Flash
+    model_id: glm-5.3-flash
+    provider: GLM
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 16384
+    source: https://docs.bigmodel.cn/cn/guide/start/pricing
+    tiers:
+      - standard: {input: "0.8", cache_read: "0.23", output: "2.8"}
