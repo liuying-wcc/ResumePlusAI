@@ -15,10 +15,11 @@ class ToolDefinition:
     input_model: type[BaseModel]
     output_model: type[BaseModel]
     handler: Callable
-    cacheable: bool
+    read_only: bool
     parallel: bool
     model_arg: str | None
     argument_limit: int
+    summary: Callable[[BaseModel], dict] | None = None
 
     def parse(self, raw):
         model = self.input_model.model_validate(raw)

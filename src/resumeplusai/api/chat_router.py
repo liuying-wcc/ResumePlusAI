@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..schema.dto import AttachQuery, ChatRequest, Owner
@@ -11,9 +11,9 @@ router = APIRouter(prefix="/chat")
 
 
 @router.post("/stream")
-async def chat(body: ChatRequest, request: Request):
+async def chat(body: ChatRequest):
     return StreamingResponse(
-        stream_chat(body, request),
+        stream_chat(body),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

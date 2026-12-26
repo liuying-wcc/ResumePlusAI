@@ -6,7 +6,6 @@ from time import monotonic
 
 from ..core.contracts import ChatError, Execution
 from ..core.settings import settings
-from ..llm.context import used_tokens
 from ..schema.vo import EVENT_FIELDS, Event
 
 HEARTBEAT = ": keepalive\n\n"
@@ -82,11 +81,8 @@ running = {}
 
 
 class Broadcast:
-    def __init__(self, cancel: Callable[[], None]):
-        self._cancel = cancel
-        self._subscribers = 0
+    def __init__(self):
         self._closed = False
-        self._timer: asyncio.TimerHandle | None = None
         self.items = []
         self.changed = asyncio.Event()
         self.length = 0
@@ -95,27 +91,6 @@ class Broadcast:
         self.call_no = 1
         self.durations = {}
         self.key = None
-
-    def _disarm(self):
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
-
-    def wait_for_subscriber(self):
-        # Also covers disconnects before the first response byte is sent.
-        if not self._closed and not self._subscribers and self._timer is None:
-            self._timer = asyncio.get_running_loop().call_later(
-                settings.chat_disconnect_grace_seconds, self._cancel_if_idle
-            )
-
-    def _cancel_if_idle(self):
-        self._timer = None
-        if not self._closed and not self._subscribers:
-            logging.getLogger(__name__).info(
-                "AI disconnect grace expired request=%s",
-                self.key[1] if self.key else None,
-            )
-            self._cancel()
 
     def attach(self, uid, request_id):
         self.key = (uid, request_id)
@@ -158,19 +133,12 @@ class Broadcast:
         self.changed = asyncio.Event()
         if payload is None and delta is None:
             self._closed = True
-            self._disarm()
             if running.get(self.key) is self:
                 del running[self.key]
 
-    async def subscribe(self, offset=None, thinking_offset=0):
-        self._subscribers += 1
-        self._disarm()
-        try:
-            async for chunk in self._read(offset, thinking_offset):
-                yield chunk
-        finally:
-            self._subscribers -= 1
-            self.wait_for_subscriber()
+    def subscribe(self, offset=None, thinking_offset=0):
+        # 订阅者只持有自己的读位置。断开连接不影响生成任务。
+        return self._read(offset, thinking_offset)
 
     async def _read(self, offset, thinking_offset):
         # Replay ready so a reconnected client can leave recovery even before the first delta.
@@ -213,7 +181,6 @@ class Broadcast:
                 )
             elif offset is None or payload.startswith(
                 (
-                    "event: resume_version",
                     "event: tool_",
                     "event: ready",
                     "event: done",
@@ -227,10 +194,30 @@ class Broadcast:
 log = logging.getLogger(__name__)
 
 
+class StreamEvents:
+    """将 Agent 的回合进度映射到现有 SSE 广播，不让执行器依赖连接。"""
+
+    def __init__(self, feed: Broadcast, message_id: int):
+        self.feed = feed
+        self.message_id = str(message_id)
+
+    def begin_call(self, number):
+        self.feed.call_no = number
+
+    def delta(self, part):
+        self.feed.publish(None, part.text, self.message_id, part.kind)
+
+    def end_thinking(self, duration_ms):
+        self.feed.end_thinking(self.message_id, duration_ms)
+
+    def tool(self, kind, **data):
+        self.feed.tool(kind, **data)
+
+
 class StreamWriter:
     def __init__(self):
         self.control = RunControl()
-        self.feed = Broadcast(self.control.cancel)
+        self.feed = Broadcast()
 
     async def _send(self, payload: str | None):
         self.feed.publish(payload)
@@ -254,28 +241,13 @@ class StreamWriter:
             event("error", code=error.code, message=str(error), **(detail or {}))
         )
 
-    async def done(self, detail: dict, context_limit: int):
-        if detail.get("versionId"):
-            await self._send(event("resume_version", versionId=detail["versionId"]))
-        usage = detail.get("usage") or {}
-        if detail.get("modelCalls"):
-            u = detail["modelCalls"][-1]["usage"]
-            usage = dict(
-                inputTokens=u["input_tokens"],
-                outputTokens=u["output_tokens"],
-                reasoningTokens=u["reasoning_tokens"],
-            )
-        count = used_tokens(
-            usage.get("inputTokens"),
-            usage.get("outputTokens"),
-            usage.get("reasoningTokens"),
-        )
+    async def done(self, detail: dict, context_limit: int, count: int | None):
         await self._send(
             event(
                 "done",
                 **detail,
                 contextTokens=count,
-                estimated=False,
+                estimated=True,
                 contextLimit=context_limit,
             )
         )
@@ -283,17 +255,14 @@ class StreamWriter:
     async def _produce(self, operation: Callable[[], Awaitable[None]]):
         try:
             await operation()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  流式响应必须发送安全的终态事件
             log.error("stream finalization failed type=%s", type(exc).__name__)
             await self.error(ChatError("SAVE_FAILED", "无法确认回答已保存"))
         finally:
             self.control.release()
             await self._send(None)
 
-    def stream(
-        self, request, operation: Callable[[], Awaitable[None]]
-    ) -> AsyncIterator[str]:
+    def stream(self, operation: Callable[[], Awaitable[None]]) -> AsyncIterator[str]:
         # RunControl retains this task even if the response iterator closes.
         self.control.start(self._produce(operation))
-        self.feed.wait_for_subscriber()
         return self.feed.subscribe()

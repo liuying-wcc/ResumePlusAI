@@ -6,15 +6,15 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-from resumeplusai.agent.tools import batch
-from resumeplusai.agent.tools import registry as api
-from resumeplusai.agent.tools.context import ToolContext, ToolState
+from resumeplusai.agent.tools.context import ToolContext
+from resumeplusai.agent.tools.executor import ToolExecutor
 from resumeplusai.agent.tools.registry import (
     ToolRegistry,
-    discover_tools,
     parse_calls,
     registry,
 )
+from resumeplusai.business.registry import discover_tools
+from resumeplusai.business.resume.module import TOOL_NAMES
 from resumeplusai.core.contracts import ChatError
 
 
@@ -23,7 +23,7 @@ class Entry(BaseModel):
 
 
 @pytest.mark.asyncio
-async def test_decorator_injection_defaults_and_non_cached_dispatch(monkeypatch):
+async def test_decorator_injection_defaults_and_non_read_dispatch():
     local = ToolRegistry()
     calls = []
 
@@ -34,7 +34,7 @@ async def test_decorator_injection_defaults_and_non_cached_dispatch(monkeypatch)
         count: Annotated[int, Field(ge=1, description="数量")] = 2,
     ) -> Entry:
         """查询指定条目。"""
-        calls.append(ctx.request)
+        calls.append(ctx.require(object))
         return {"value": entry.value * count}
 
     schema = local.schemas()[0]["function"]
@@ -44,20 +44,20 @@ async def test_decorator_injection_defaults_and_non_cached_dispatch(monkeypatch)
     assert props["count"]["description"] == "数量"
     assert props["count"]["default"] == 2
     assert schema["parameters"]["required"] == ["entry"]
-    monkeypatch.setattr(api, "registry", local)
-    monkeypatch.setattr(batch, "registry", local)
-    state = ToolState(object(), SimpleNamespace(tools=[]), lambda *a, **kw: None)
+    dependency = object()
+    executor = ToolExecutor(
+        {object: dependency}, lambda *a, **kw: None, AsyncMock(), tools=local
+    )
     requests = parse_calls(
         {
             i: {"id": str(i), "name": "lookup", "args": '{"entry":{"value":3}}'}
             for i in range(2)
-        }
+        },
+        tools=local,
     )
-    outputs = await batch.execute_tools(
-        state, {"call_no": 1, "call_id": "c", "requests": requests}, AsyncMock(), 16
-    )
-    assert calls == [state.req, state.req] and not state.cache
-    assert [json.loads(o["content"])["data"] for o in outputs] == [{"value": 6}] * 2
+    outputs = await executor.execute(requests, "c", 1, [])
+    assert calls == [dependency, dependency]
+    assert [json.loads(o.content)["data"] for o in outputs] == [{"value": 6}] * 2
     with pytest.raises(ValidationError):
         local.get("lookup").parse({"entry": {"value": 1}, "count": 0})
 
@@ -85,7 +85,8 @@ def test_duplicate_invalid_and_frozen():
 def test_discovery_and_contract():
     discover_tools()
     discover_tools()
-    schemas = {s["function"]["name"]: s["function"] for s in registry.schemas()}
+    scope = registry.scoped(TOOL_NAMES)
+    schemas = {s["function"]["name"]: s["function"] for s in scope.schemas()}
     assert set(schemas) == {
         "read_resume",
         "read_resume_section",
@@ -99,9 +100,9 @@ def test_discovery_and_contract():
         "sectionTitle": "作品",
         "sectionType": "CUSTOM",
     }
-    assert registry.get("read_resume").cacheable
+    assert registry.get("read_resume").read_only
     edit = registry.get("edit_resume")
-    assert not edit.parallel and not edit.cacheable
+    assert not edit.parallel and not edit.read_only
     assert edit.argument_limit == 65536
     schema = schemas["edit_resume"]["parameters"]
     assert set(schema["properties"]) == {"changes"}
@@ -128,8 +129,8 @@ def test_discovery_and_contract():
 def test_bad_calls(name, args):
     discover_tools()
     request = parse_calls({0: {"name": name, "id": "a", "args": json.dumps(args)}})[0]
-    assert request["error"]["code"] in ("UNKNOWN_TOOL", "INVALID_ARGUMENT")
-    assert request["args"] == {}
+    assert request.error["code"] in ("UNKNOWN_TOOL", "INVALID_ARGUMENT")
+    assert request.args == {}
 
 
 def test_missing_or_duplicate_ids_fail_closed():
@@ -156,9 +157,7 @@ def test_mixed_edit_batch_is_parsed_in_order():
             },
         }
     )
-    assert [r["id"] for r in calls] == ["a", "b"] and all(
-        "error" not in r for r in calls
-    )
+    assert [r.id for r in calls] == ["a", "b"] and all(not r.error for r in calls)
 
 
 def test_bad_arguments_are_redacted():
@@ -171,9 +170,9 @@ def test_bad_arguments_are_redacted():
         ),
     ]:
         call = parse_calls({0: {"name": "edit_resume", "id": "a", "args": raw}})[0]
-        assert call["error"]["code"] == code
+        assert call.error["code"] == code
         assert "secret" not in repr(call) and "private" not in repr(call)
-    assert call["error"]["field"] == "changes[0].update_project.data.highlights"
+    assert call.error["field"] == "changes[0].update_project.data.highlights"
 
 
 @pytest.mark.parametrize("strict", [True, False])

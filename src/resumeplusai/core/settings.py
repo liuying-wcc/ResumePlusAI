@@ -56,7 +56,6 @@ class Settings(BaseSettings):
     model_timeout_seconds: PositiveInt = 120
     chat_timeout_seconds: PositiveInt = 180
     sse_heartbeat_seconds: PositiveInt = 15
-    chat_disconnect_grace_seconds: PositiveInt = 5
     message_flush_interval_ms: PositiveInt = 500
 
     @field_validator("internal_service_token")

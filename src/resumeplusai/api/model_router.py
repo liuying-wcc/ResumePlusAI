@@ -7,5 +7,5 @@ router = APIRouter(prefix="/models")
 
 
 @router.get("", response_model=ModelsVO)
-async def models():
+def models():
     return list_models()

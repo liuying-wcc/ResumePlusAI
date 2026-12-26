@@ -41,6 +41,7 @@ class DisplayMessage(BaseModel):
     name: str | None
     status: str
     error: str | None
+    references: list[str] = []
     tools: list[dict] = []
     modelCalls: list[dict] = []
     provider: str | None = None
@@ -92,7 +93,6 @@ class ConversationVO(BaseModel):
     id: str
     title: str
     modelCode: str | None
-    pendingVersions: int
     running: bool
     requestId: str | None
     lastUsedAt: str
@@ -113,7 +113,6 @@ class IdVO(BaseModel):
 
 
 Event = Literal[
-    "resume_version",
     "tool_start",
     "tool_end",
     "tool_error",
@@ -142,7 +141,6 @@ _terminal = {
     "finishReason",
     "durationMs",
     "thinkingDurationMs",
-    "versionId",
 }
 EVENT_FIELDS = {
     "start": {"requestId", "conversationId", "status", "assistantMessageId"},
@@ -155,7 +153,16 @@ EVENT_FIELDS = {
     "tool_end": _tool,
     "tool_error": _tool | {"reason"},
     "tool_cancelled": _tool,
-    "resume_version": {"versionId"},
     "done": _terminal | {"contextTokens", "contextLimit", "estimated"},
     "error": _terminal | {"code", "message"},
 }
+
+
+def public_tool_summary(summary: dict) -> dict:
+    """历史和终态内的嵌套工具摘要沿用实时事件的公开字段。"""
+    fields = (
+        EVENT_FIELDS["tool_error"]
+        if summary.get("status") in {"FAILED", "TIMED_OUT", "SKIPPED"}
+        else _tool
+    )
+    return {key: value for key, value in summary.items() if key in fields}

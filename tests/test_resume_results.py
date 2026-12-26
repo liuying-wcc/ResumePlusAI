@@ -4,11 +4,14 @@ import pytest
 from pydantic import ValidationError
 
 from resumeplusai.agent.tools.serializer import serialize
-from resumeplusai.resume.reader import read
-from resumeplusai.resume.references import Snapshot
-from resumeplusai.resume.responses import ReadResumeResponse, SubmitResumeResponse
-from resumeplusai.resume.results import EditResumeResult, ReadResumeResult
-from resumeplusai.resume.schemas import ReadResumeSectionArgs
+from resumeplusai.business.resume.reader import read
+from resumeplusai.business.resume.references import Snapshot
+from resumeplusai.business.resume.responses import (
+    ReadResumeResponse,
+    SubmitResumeResponse,
+)
+from resumeplusai.business.resume.results import EditResumeResult, ReadResumeResult
+from resumeplusai.business.resume.schemas import ReadResumeSectionArgs
 
 
 def snapshot(**sections):
@@ -74,7 +77,7 @@ def test_invalid_response_cannot_expose_private_document():
     with pytest.raises(ValidationError):
         SubmitResumeResponse(unchanged=True, document={}, sections=[])
     with pytest.raises(ValidationError):
-        EditResumeResult(candidateCreated=True, unchanged=True)
+        EditResumeResult(suggestionCount=1, unchanged=True)
     with pytest.raises(ValidationError):
         ReadResumeResponse(
             sections=[

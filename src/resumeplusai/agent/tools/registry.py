@@ -1,12 +1,11 @@
 """函数声明是工具名、描述、参数协议与执行入口的唯一来源。"""
 
-import importlib
 import inspect
 import json
-import pkgutil
 import re
+from collections.abc import Iterable
 from copy import deepcopy
-from functools import cache
+from dataclasses import replace
 from types import UnionType
 from typing import Union, get_args, get_origin, get_type_hints
 
@@ -14,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 
 from ...core.contracts import ChatError
 from .context import Correction, ToolContext
+from .contracts import ToolRequest
 from .definition import ToolDefinition
 
 
@@ -78,8 +78,9 @@ class ToolRegistry:
         *,
         name=None,
         title=None,
-        cacheable=False,
+        read_only=False,
         parallel=False,
+        summary=None,
         argument_limit=4096,
     ):
         def register(handler):
@@ -93,6 +94,8 @@ class ToolRegistry:
                 raise ValueError(f"工具名称无效或重复: {key}")
             if not 1 <= argument_limit <= 65536:
                 raise ValueError(f"{key} 参数长度上限无效")
+            if summary is not None and not callable(summary):
+                raise TypeError(f"{key} 结果摘要必须由函数生成")
             model, model_arg = parameter_model(handler)
             self._tools[key] = ToolDefinition(
                 key,
@@ -101,10 +104,11 @@ class ToolRegistry:
                 model,
                 result_model(handler),
                 handler,
-                cacheable,
+                read_only,
                 parallel,
                 model_arg,
                 argument_limit,
+                summary,
             )
             return handler
 
@@ -119,27 +123,27 @@ class ToolRegistry:
 
     def freeze(self):
         if self._schemas is None:
-            if not self._tools:
-                raise RuntimeError("未发现可用工具")
             self._schemas = [definition.schema() for definition in self._tools.values()]
 
     def schemas(self):
         self.freeze()
         return deepcopy(self._schemas)
 
+    def scoped(self, allowed: Iterable[str]) -> "ToolRegistry":
+        """限制本轮的可见工具。请求解析和实际执行也必须使用同一份注册表。"""
+        names = set(allowed)
+        if names.difference(self._tools):
+            raise ValueError("包含未注册的工具")
+        # 冻结后共享定义；对外读取 schemas() 时才复制所选工具的协议。
+        self.freeze()
+        scoped = ToolRegistry()
+        scoped._tools = {k: v for k, v in self._tools.items() if k in names}
+        scoped._schemas = [s for s in self._schemas if s["function"]["name"] in names]
+        return scoped
+
 
 registry = ToolRegistry()
 tool = registry.tool
-
-
-@cache
-def discover_tools():
-    from . import handlers
-
-    for module in sorted(pkgutil.iter_modules(handlers.__path__), key=lambda m: m.name):
-        if not module.name.startswith("_"):
-            importlib.import_module(f"{handlers.__name__}.{module.name}")
-    registry.freeze()
 
 
 def _validation_error(exc):
@@ -151,10 +155,10 @@ def _validation_error(exc):
         f"[{key}]" if isinstance(key, int) else "." + key for key in location
     ).lstrip(".")
     suggestions = {
-        "union_tag_invalid": "请使用工具定义中的 operation 名称。",
-        "union_tag_not_found": "每项修改都需要 operation。",
+        "union_tag_invalid": "请使用工具定义中的类型。",
+        "union_tag_not_found": "请提供工具定义要求的类型标识。",
         "missing": "补齐必填字段。",
-        "extra_forbidden": "移除工具定义以外的字段，不传入原文、身份或版本参数。",
+        "extra_forbidden": "移除工具定义以外的字段。",
         "int_type": "使用整数，不要使用字符串。",
         "string_type": "使用字符串。",
         "literal_error": "按工具定义选择枚举值。",
@@ -170,7 +174,8 @@ def _validation_error(exc):
     }
 
 
-def parse_calls(parts):
+def parse_calls(parts, *, tools: ToolRegistry | None = None) -> list[ToolRequest]:
+    tools = registry if tools is None else tools
     requests = []
     ids = set()
     rejected = False
@@ -183,39 +188,29 @@ def parse_calls(parts):
         name = part.get("name", "")
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
             raise ChatError("TOOL_ARGUMENT", "工具名称格式异常")
-        request = {"name": name, "args": {}, "id": uid, "type": "tool_call"}
+        args, error = {}, None
         try:
-            definition = registry.get(name)
-            request["args"] = definition.parse(json.loads(part["args"] or "{}"))
+            definition = tools.get(name)
+            args = definition.parse(json.loads(part["args"] or "{}"))
         except KeyError:
-            request["error"] = {
+            error = {
                 "code": "UNKNOWN_TOOL",
                 "suggestion": "请从本轮提供的工具中选择。",
             }
         except ValidationError as exc:
-            request["error"] = _validation_error(exc)
+            error = _validation_error(exc)
         except (ValueError, TypeError, RecursionError):
-            request["error"] = {
+            error = {
                 "code": "INVALID_JSON",
                 "suggestion": "请重新生成完整、合法的 JSON 参数对象。",
             }
-        rejected |= "error" in request
-        requests.append(request)
+        rejected |= error is not None
+        requests.append(ToolRequest(uid, name, args, index, error))
     if rejected:
-        for request in requests:
-            # 整批不执行；保留请求 ID 配对，拒绝参数的原始内容不写入快照。
-            request.setdefault(
-                "error",
-                {
-                    "code": "BATCH_REJECTED",
-                    "suggestion": "同批存在错误，全部工具均未执行。请按需重新请求。",
-                },
-            )
+        # 整批不执行；保留请求 ID 配对，拒绝参数的原始内容不写入快照。
+        feedback = {
+            "code": "BATCH_REJECTED",
+            "suggestion": "同批存在错误，全部工具均未执行。请按需重新请求。",
+        }
+        return [r if r.error else replace(r, error=feedback) for r in requests]
     return requests
-
-
-def cache_key(request):
-    name = request["name"]
-    if "error" in request or not registry.get(name).cacheable:
-        return None
-    return name + json.dumps(request["args"], sort_keys=True)

@@ -1,8 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
 from enum import StrEnum
-from io import StringIO
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -49,11 +47,12 @@ class ChatError(Exception):
 @dataclass
 class Execution:
     request: str
-    conversation: int
+    conversation: int | None
     run: int
     user_message: int
     assistant: int
     history: list
+    history_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -102,35 +101,6 @@ class ModelMetadata(BaseModel):
 
     def snapshot(self) -> dict:
         return self.model_dump(mode="json", by_alias=True, exclude_none=True)
-
-
-@dataclass
-class ModelResult:
-    candidate: dict | None = field(default=None, repr=False)
-    original_document: dict | None = field(default=None, repr=False)
-    calls: list = field(default_factory=list)
-    tools: list = field(default_factory=list)
-    metadata: ModelMetadata = field(default_factory=ModelMetadata)
-    # 由计价模块提供。None 表示未知，不能用零替代。
-    estimated_cost: Decimal | None = None
-    actual_cost: Decimal | None = None
-    currency: str | None = None
-    pricing_snapshot: dict | None = None
-    # 只接收适配器明确标记为可展示的内容，不从原始响应推断。
-    thinking_content: str | None = None
-    thinking_duration_ms: int | None = None
-    _text: StringIO = field(default_factory=StringIO, repr=False)
-
-    def append(self, delta: str) -> None:
-        self._text.write(delta)
-
-    @property
-    def content(self) -> str:
-        return self._text.getvalue()
-
-    @property
-    def length(self) -> int:
-        return self._text.tell()
 
 
 @dataclass(frozen=True)

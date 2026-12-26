@@ -1,8 +1,11 @@
 import hashlib
+from dataclasses import asdict
 from datetime import timedelta
 
 from sqlalchemy.exc import IntegrityError
 
+from ..agent.checkpoint import ProgressSnapshot
+from ..agent.policy import ExecutionPolicy
 from ..core.contracts import (
     ACTIVE_RUNS,
     ChatError,
@@ -10,17 +13,15 @@ from ..core.contracts import (
     Execution,
     MessageStatus,
     ModelConfig,
-    ModelResult,
     now,
 )
 from ..core.db import Session
-from ..core.settings import settings
-from ..llm import context as context_service
-from ..mapper import message_mapper, resume_mapper, resume_version_mapper
+from ..llm.schema_adapter import adapt_tools
+from ..mapper import message_mapper
 from ..mapper import run_mapper as runs
 from ..mapper.conversation_mapper import acquire_conversation
-from ..schema.dto import ChatRequest
-from . import message_service, version_service
+from ..schema.dto import RunRequest
+from . import context_service, message_service
 from .message_service import terminal_detail
 
 
@@ -35,14 +36,14 @@ async def acquire(db, req):
 
 class Replay(Exception):
     def __init__(self, run):
-        self.payload = dict(
-            requestId=run.request_id,
-            conversationId=str(run.conversation_id),
-            status=run.status,
-            assistantMessageId=str(run.final_message_id)
+        self.payload = {
+            "requestId": run.request_id,
+            "conversationId": str(run.conversation_id),
+            "status": run.status,
+            "assistantMessageId": str(run.final_message_id)
             if run.final_message_id
             else None,
-        )
+        }
 
 
 def check(old, digest, cid):
@@ -52,35 +53,56 @@ def check(old, digest, cid):
         raise Replay(old)
 
 
-async def prepare(req: ChatRequest, config: ModelConfig) -> Execution:
+async def prepare(
+    req: RunRequest,
+    config: ModelConfig,
+    policy=None,
+    *,
+    tools,
+    prompt: str,
+    standalone=False,
+) -> Execution:
+    policy = policy or ExecutionPolicy()
+    schemas = adapt_tools(config, tools.schemas())
     digest = hashlib.sha256(
-        f"{req.resumeId}:{req.versionId}:{req.modelCode}:{req.text}".encode()
+        req.model_dump_json(
+            exclude={"requestId", "clientMessageId", "conversationId"}
+        ).encode()
     ).hexdigest()
     try:
         async with Session.begin() as db:
-            owner = await resume_mapper.lock(db, req.resumeId, req.userId)
-            if not owner:
-                raise ChatError("NOT_FOUND", "简历不存在")
-            conversation = await acquire(db, req)
+            conversation = None if standalone else await acquire(db, req)
+            cid = conversation.id if conversation else None
             check(await runs.duplicate(db, req), digest, req.conversationId)
             run = await runs.create(
                 db,
                 user_id=req.userId,
-                conversation_id=conversation.id,
+                conversation_id=cid,
+                run_config={
+                    "policy": asdict(policy),
+                    "tools": schemas,
+                },
                 request_id=str(req.requestId),
                 client_message_id=req.clientMessageId,
                 request_hash=digest,
                 model_code=req.modelCode,
                 status=ChatRunStatus.PREPARING,
                 started_at=now(),
-                active_until=now()
-                + timedelta(seconds=settings.chat_timeout_seconds + 10),
+                active_until=now() + timedelta(seconds=policy.run_timeout_seconds + 10),
             )
-            rows = await message_mapper.history(db, conversation.id)
-            await context_service.usage(config, rows, req.text)
+            rows = await message_mapper.history(db, cid)
+            budget, selected = await context_service.prepare(
+                config,
+                rows,
+                req,
+                policy.context_threshold,
+                schemas=schemas,
+                prompt=prompt,
+            )
             execution = await message_service.create_turn(
-                db, conversation, run, req.text, config, rows
+                db, conversation, run, req.text, config, selected, prompt
             )
+            execution.history_tokens = budget.tokens
             run.user_message_id = execution.user_message
             run.status = ChatRunStatus.RUNNING
             return execution
@@ -93,7 +115,15 @@ async def prepare(req: ChatRequest, config: ModelConfig) -> Execution:
         raise ChatError("BUSY", "已有回答正在生成") from None
 
 
-async def checkpoint(execution: Execution, result: ModelResult, call_id: str):
+async def save_references(execution: Execution, labels: list[str]):
+    async with Session.begin() as db:
+        run = await runs.lock(db, execution.run)
+        if not run or run.status != ChatRunStatus.RUNNING:
+            raise ChatError("CANCELLED", "执行已停止")
+        await message_mapper.record_references(db, execution.user_message, labels)
+
+
+async def checkpoint(execution: Execution, result: ProgressSnapshot, call_id: str):
     async with Session.begin() as db:
         run = await runs.lock(db, execution.run)
         if not run or run.status != ChatRunStatus.RUNNING:
@@ -101,6 +131,19 @@ async def checkpoint(execution: Execution, result: ModelResult, call_id: str):
         if run.active_until <= now():
             raise ChatError("EXPIRED", "执行已超时")
         await message_service.checkpoint(db, execution, result, call_id)
+
+
+async def load_progress(execution: Execution):
+    """根据服务端创建的执行标识，读取最近一次提交的展示进度。"""
+    async with Session() as db:
+        message = await message_mapper.refresh(db, execution.assistant)
+        if (
+            not message
+            or message.run_id != execution.run
+            or message.conversation_id != execution.conversation
+        ):
+            raise ChatError("NOT_FOUND", "执行记录不存在")
+        return message_service.display_message(message, execution.request)
 
 
 async def _finish_locked(
@@ -117,7 +160,7 @@ async def _finish_locked(
         return ChatRunStatus(run.status)
 
     timestamp = now()
-    if run.active_until <= timestamp:
+    if run.active_until <= timestamp and code != "SERVICE_INTERRUPTED":
         status, code = ChatRunStatus.FAILED, "EXPIRED"
     message_status = {
         ChatRunStatus.SUCCEEDED: MessageStatus.COMPLETED,
@@ -136,53 +179,41 @@ async def _finish_locked(
     run.status, run.error_code, run.finished_at = status, code, timestamp
     if status == ChatRunStatus.SUCCEEDED:
         run.final_message_id = message_id
-        run.context_message_ids = [str(run.user_message_id), str(message_id)]
     return status
 
 
 async def finish(
     execution: Execution,
-    result: ModelResult,
+    progress: ProgressSnapshot | None,
     call_id: str | None,
     error: ChatError | None,
+    req: RunRequest,
 ):
-    status = ChatRunStatus.SUCCEEDED
-    if error:
-        status = (
-            ChatRunStatus.CANCELLED
-            if error.code == "CANCELLED"
-            else ChatRunStatus.FAILED
-        )
     async with Session.begin() as db:
-        # Lock resume before run, just like prepare and the Java write guard.
-        candidate = result.candidate if not error else None
-        if candidate:
-            owner = await resume_mapper.owner(db, candidate["resume_id"])
         run = await runs.lock(db, execution.run)
         if not run:
             raise ChatError("NOT_FOUND", "执行记录不存在")
-        publish = candidate and run.status in ACTIVE_RUNS and owner == run.user_id
-        if candidate and not publish:
-            status = ChatRunStatus.FAILED
+        status = ChatRunStatus.SUCCEEDED
+        if error:
+            status = (
+                ChatRunStatus.CANCELLED
+                if error.code == "CANCELLED"
+                else ChatRunStatus.FAILED
+            )
         final = await _finish_locked(
             db,
             run,
             status,
             error.code if error else None,
-            result,
+            progress,
             call_id,
             execution.assistant,
         )
         await db.flush()
-        version = None
-        if publish and final == ChatRunStatus.SUCCEEDED:
-            version = await version_service.publish(db, candidate, result, run, owner)
         message = await message_mapper.refresh(db, execution.assistant)
     # 终态提交后再生成展示明细，展示异常不能回滚已保存的回答。
     detail = terminal_detail(message) if message else {}
-    if version:
-        detail["versionId"] = str(version.id)
-    return final, detail
+    return final, detail, run.error_code
 
 
 async def cancel_locked(db, run):
@@ -203,7 +234,8 @@ async def expire():
             await _finish_locked(db, run, ChatRunStatus.FAILED, "EXPIRED")
 
 
-async def recover(execution, uid):
+async def recover(execution, req: RunRequest):
+    uid = req.userId
     async with Session.begin() as db:
         run = await runs.by_request(db, uid, execution.request)
         if (
@@ -214,16 +246,18 @@ async def recover(execution, uid):
         ):
             raise ChatError("SAVE_FAILED", "无法确认回答已保存")
         message = await message_mapper.refresh(db, execution.assistant)
-        if not message or message.chat_run_id != run.id or message.user_id != uid:
+        if not message or message.run_id != run.id or message.user_id != uid:
             raise ChatError("SAVE_FAILED", "无法确认回答已保存")
         detail = terminal_detail(message)
-        if run.status == ChatRunStatus.SUCCEEDED:
-            if (
-                run.final_message_id != message.id
-                or message.status != MessageStatus.COMPLETED
-            ):
-                raise ChatError("SAVE_FAILED", "无法确认回答已保存")
-            version = await resume_version_mapper.by_request(db, uid, execution.request)
-            if version:
-                detail["versionId"] = str(version)
-        return ChatRunStatus(run.status), detail
+        if run.status == ChatRunStatus.SUCCEEDED and (
+            run.final_message_id != message.id
+            or message.status != MessageStatus.COMPLETED
+        ):
+            raise ChatError("SAVE_FAILED", "无法确认回答已保存")
+        return ChatRunStatus(run.status), detail, run.error_code
+
+
+async def interrupt_orphans():
+    async with Session.begin() as db:
+        for run in await runs.interrupted(db):
+            await _finish_locked(db, run, ChatRunStatus.FAILED, "SERVICE_INTERRUPTED")

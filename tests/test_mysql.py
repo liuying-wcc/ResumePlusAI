@@ -15,7 +15,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from resumeplusai.agent.tools.handlers import resume
+from resumeplusai.business.resume import client as resume
 from resumeplusai.core.settings import settings
 from resumeplusai.llm import client
 from resumeplusai.schema.dto import ChatRequest, Query
@@ -24,7 +24,7 @@ from resumeplusai.service import chat_service, conversation_service, run_service
 
 pytestmark = pytest.mark.skipif(
     os.getenv("AI_TEST_MYSQL") != "1",
-    reason="requires local MySQL 8.0 and backend schema snapshot",
+    reason="requires local MySQL 8.0",
 )
 
 
@@ -74,39 +74,8 @@ def database():
 
 
 async def prepare(engine):
-    snapshot = (
-        Path(__file__).resolve().parents[2]
-        / "ResumePlus/docs/assets/architecture/database-schema.json"
-    )
     async with engine.begin() as conn:
-        sql = conn.exec_driver_sql
         await conn.run_sync(Base.metadata.create_all)
-        await sql(
-            "CREATE TABLE resume(id bigint primary key,user_id bigint,is_deleted int,ai_version_seq int,update_time datetime)"
-        )
-        await sql("INSERT INTO resume VALUES(1,1,0,0,NOW())")
-        await sql(
-            "ALTER TABLE ai_chat_run ADD active_uid bigint GENERATED ALWAYS AS (IF(status IN ('PREPARING','RUNNING'),user_id,NULL)) STORED, ADD UNIQUE(active_uid), ADD UNIQUE(user_id,client_message_id), ADD UNIQUE(request_id)"
-        )
-        for t in json.loads(snapshot.read_text(encoding="utf8"))["tables"]:
-            if t["name"] not in ("ai_model_call", "ai_tool_call"):
-                continue
-            fields = []
-            for c in t["columns"]:
-                col = f"`{c['COLUMN_NAME']}` {c['COLUMN_TYPE']}"
-                if c["IS_NULLABLE"] == "NO":
-                    col += " NOT NULL"
-                if c["EXTRA"] == "auto_increment":
-                    col += " AUTO_INCREMENT"
-                fields.append(col)
-            indexes = {}
-            for idx in t["indexes"]:
-                if not idx["Non_unique"]:
-                    indexes.setdefault(idx["Key_name"], []).append(idx["Column_name"])
-            fields.extend(
-                "UNIQUE (" + ",".join(names) + ")" for names in indexes.values()
-            )
-            await sql(f"CREATE TABLE {t['name']} (" + ",".join(fields) + ")")
 
 
 @pytest.mark.asyncio
@@ -131,40 +100,15 @@ async def test_edit_and_history(database, monkeypatch, repair):
             resumeId=1,
             requestId=uuid4(),
             clientMessageId="abc",
-            baseHash="a" * 64,
             modelCode="DS_V41_FLASH",
             text="edit",
+            references=[{"source": "RESUME", "id": "1"}],
         )
         actions = [
             ("read_resume", {}),
-            (
-                "edit_resume",
-                {
-                    "changes": [
-                        {
-                            "operation": "update_project",
-                            "target": "project_1",
-                            "data": {"description": "b"},
-                        }
-                    ]
-                },
-            ),
+            ("edit_resume", {"description": "b"}),
+            ("edit_resume", {"role": "负责人"}),
         ]
-
-        actions.append(
-            (
-                "edit_resume",
-                {
-                    "changes": [
-                        {
-                            "operation": "update_project",
-                            "target": "project_1",
-                            "data": {"role": "负责人"},
-                        }
-                    ]
-                },
-            )
-        )
         if repair:
             actions.insert(
                 1,
@@ -181,8 +125,24 @@ async def test_edit_and_history(database, monkeypatch, repair):
                         "SELECT count(*) FROM ai_model_call WHERE status='RUNNING'"
                     )
                 ).scalar() == 1
+            assert "本轮测试材料" in messages[1]["content"]
             if actions:
                 name, args = actions.pop(0)
+                if name == "edit_resume" and "changes" not in args:
+                    # 模型仅能从本轮工具回执获得编辑目标。
+                    read = next(m for m in messages if m["role"] == "tool")
+                    item = json.loads(read["content"])["data"]["sections"][0]["items"][
+                        0
+                    ]
+                    args = {
+                        "changes": [
+                            {
+                                "operation": "update_project",
+                                "target": item["ref"],
+                                "data": args,
+                            }
+                        ]
+                    }
                 meta.finish_reason = "tool_calls"
                 yield (
                     {
@@ -207,6 +167,21 @@ async def test_edit_and_history(database, monkeypatch, repair):
         monkeypatch.setattr(client, "stream", stream)
 
         async def backend(client, method, path, **kwargs):
+            if path == "tools/bind-conversation":
+                if not kwargs["json"]["references"]:
+                    return {"references": [], "available": []}
+                return {
+                    "references": [
+                        {
+                            "source": "RESUME",
+                            "contentId": "1",
+                            "type": "PROJECT",
+                            "data": {"items": [{"name": "本轮测试材料"}]},
+                        }
+                    ],
+                    "available": [],
+                }
+
             item = {"description": "a"}
             response = {
                 "sections": [
@@ -217,9 +192,7 @@ async def test_edit_and_history(database, monkeypatch, repair):
                 fields = kwargs["json"]["patch"]["sections"][0]["entries"][0]["fields"]
                 assert fields["description"] == "<p>b</p>"
                 item.update(fields)
-                response["document"] = {"content": [item]}
-                if "role" not in fields:
-                    response["original"] = {"content": [{"description": "a"}]}
+                response["suggestionCount"] = 1
             return response
 
         monkeypatch.setattr(resume, "request", backend)
@@ -235,38 +208,45 @@ async def test_edit_and_history(database, monkeypatch, repair):
             await finish(*args)
             raise OperationalError("commit", {}, RuntimeError("ack lost"))
 
-        monkeypatch.setattr(run_service, "finish", lost_ack)
+        if repair:
+            monkeypatch.setattr(run_service, "finish", lost_ack)
         result = await send()
         monkeypatch.setattr(run_service, "finish", finish)
-        assert "event: done" in result and "event: resume_version" in result, result
+        assert "event: done" in result, result
+        done = json.loads(result.split("event: done\ndata: ", 1)[1].split("\n\n", 1)[0])
+        assert done["estimated"] is True
         assert "DUPLICATE" in await send()
         async with engine.connect() as conn:
             for table, count in [
                 ("ai_model_call", 4 + int(repair)),
                 ("ai_tool_call", 3 + int(repair)),
-                ("resume_version", 2),
+                ("ai_run", 1),
             ]:
                 assert (
                     await conn.exec_driver_sql(f"SELECT count(*) FROM {table}")
                 ).scalar() == count
 
-            docs = (
-                (
-                    await conn.exec_driver_sql(
-                        "SELECT document_json FROM resume_version ORDER BY version_no"
-                    )
+            rows = (
+                await conn.exec_driver_sql(
+                    "SELECT id,role FROM ai_message ORDER BY seq_no"
                 )
-                .scalars()
-                .all()
-            )
-            assert [json.loads(d)["content"][0] for d in docs] == [
-                {"description": "a"},
-                {"description": "<p>b</p>", "role": "负责人"},
+            ).all()
+            assert [r.role for r in rows] == [
+                "system",
+                "user",
+                *(["assistant", "tool"] * (3 + int(repair))),
+                "assistant",
             ]
+            inputs = (
+                await conn.exec_driver_sql(
+                    "SELECT JSON_EXTRACT(detail,'$.inputs') FROM ai_model_call ORDER BY call_no DESC LIMIT 1"
+                )
+            ).scalar()
+            assert json.loads(inputs) == [str(r.id) for r in rows[:-1]]
             if repair:
                 row = (
                     await conn.exec_driver_sql(
-                        "SELECT arguments,result FROM ai_tool_call WHERE error_code='INVALID_ARGUMENT'"
+                        "SELECT t.arguments,m.content FROM ai_tool_call t JOIN ai_message m ON t.result_message_id=m.id WHERE t.error_code='INVALID_ARGUMENT'"
                     )
                 ).one()
                 assert "private-invalid-argument" not in str(row)
@@ -275,16 +255,35 @@ async def test_edit_and_history(database, monkeypatch, repair):
 
         async def query(action):
             return await conversation_service.handle(
-                Query(userId=1, resumeId=1, id=1, action=action, title="new")
+                Query(
+                    userId=1,
+                    resumeId=1,
+                    conversationIds=[1],
+                    id=1,
+                    action=action,
+                    title="new",
+                )
             )
 
-        assert len((await query("messages")).items) == 2
-        assert (await query("list"))["items"][0]["pendingVersions"] == 1
-        for action in ("detail", "rename", "touch"):
+        history = (await query("messages")).items
+        assert history[0].references == ["简历正文 · 项目经历"]
+        assert len(history) == 2
+        assert done["tools"] == history[-1].tools
+        assert [t["order"] for t in done["tools"]] == list(range(1, 4 + int(repair)))
+        usage = (await query("detail"))["usage"]
+        assert (done["contextTokens"], done["contextLimit"]) == (
+            usage.tokens,
+            usage.limit,
+        )
+        assert (await query("list"))["items"][0]["running"] is False
+        for action in ("rename", "touch"):
             await query(action)
         entered = asyncio.Event()
 
+        sent = []
+
         async def blocked(sdk, config, messages, tools, meta):
+            sent.extend(messages)
             yield {"content": "partial"}, False
             entered.set()
             await asyncio.Event().wait()
@@ -293,6 +292,7 @@ async def test_edit_and_history(database, monkeypatch, repair):
         req.requestId = uuid4()
         req.clientMessageId = "second"
         req.conversationId = 1
+        req.references = []
         task = asyncio.create_task(send())
         await asyncio.wait_for(entered.wait(), 10)
         from resumeplusai.schema.dto import AttachQuery
@@ -306,8 +306,69 @@ async def test_edit_and_history(database, monkeypatch, repair):
         assert await chat_service.stop(1, str(req.requestId)) == "CANCELLED"
         assert "CANCELLED" in await task
         assert (await query("messages")).items[-1].text == "partial"
+        assert [m["role"] for m in sent] == [*(r.role for r in rows), "user"]
+        assert "当时引用了简历正文 · 项目经历" in sent[1]["content"]
+        assert "本轮测试材料" not in str(sent)
+        for i, m in enumerate(sent):
+            if m["role"] == "tool":
+                assert m["tool_call_id"] == sent[i - 1]["tool_calls"][0]["id"]
+        from resumeplusai.mapper import message_mapper
+
+        async with session() as db:
+            history = await message_mapper.history(db, 1)
+        assert history[-2].content == "partial"
+        assert "取消" in history[-1].content
         await query("delete")
+        async with engine.connect() as conn:
+            for table, cond in (
+                ("ai_message", "1=1"),
+                ("ai_model_call", "detail IS NOT NULL"),
+                ("ai_tool_call", "arguments IS NOT NULL OR result_summary IS NOT NULL"),
+                ("ai_run", "run_config IS NOT NULL"),
+            ):
+                assert not (
+                    await conn.exec_driver_sql(
+                        f"SELECT count(*) FROM {table} WHERE {cond}"
+                    )
+                ).scalar()
         assert not (await query("list"))["items"]
+        # 独立任务不读取聊天上下文，与同账号聊天共用数据库互斥。
+        from resumeplusai.schema.dto import RunRequest
+        from resumeplusai.service.model_service import get_config
+        from resumeplusai.service.stored_run import run_task
+
+        async def task_stream(sdk, config, messages, tools, meta):
+            assert not tools
+            assert [m["content"] for m in messages] == ["task prompt", "task input"]
+            busy = req.model_copy(
+                update={
+                    "requestId": uuid4(),
+                    "clientMessageId": "busy",
+                    "conversationId": None,
+                }
+            )
+            assert "BUSY" in "".join([s async for s in chat_service.stream_chat(busy)])
+            meta.finish_reason = "stop"
+            yield {"content": "task done"}, False
+
+        monkeypatch.setattr(client, "stream", task_stream)
+        task_req = RunRequest(
+            userId=1,
+            requestId=uuid4(),
+            clientMessageId="task",
+            modelCode=req.modelCode,
+            text="task input",
+        )
+        result = await run_task(
+            task_req, get_config(req.modelCode, settings), prompt="task prompt"
+        )
+        assert result.output == "task done", result.error
+        async with engine.connect() as conn:
+            assert (
+                await conn.exec_driver_sql(
+                    "SELECT content FROM ai_message WHERE conversation_id IS NULL ORDER BY seq_no"
+                )
+            ).scalars().all() == ["task prompt", "task input", "task done"]
     finally:
         try:
             async with engine.connect() as conn:

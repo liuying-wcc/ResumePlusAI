@@ -1,6 +1,7 @@
 from ..core.contracts import ChatError, ModelConfig
 from ..core.settings import settings
 from ..llm.catalog import get_model, load_catalog
+from .context_service import initial_tokens
 
 
 def get_config(code, settings):
@@ -49,7 +50,7 @@ def list_models():
                 "modelCode": code,
                 "modelName": config.name,
                 "contextLimit": config.limit,
-                "initialTokens": 0,
+                "initialTokens": initial_tokens(config),
                 "defaultModel": code == default,
             }
             for code, config in configs.items()

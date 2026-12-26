@@ -1,8 +1,8 @@
 from sqlalchemy import select
 
 from ..core.contracts import ACTIVE_RUNS, now
-from ..schema.model import AiChatRun as Run
 from ..schema.model import AiConversation
+from ..schema.model import AiRun as Run
 
 
 async def create(db, **values):
@@ -48,7 +48,6 @@ async def owned_request(db, rid, q):
             Run.user_id == q.userId,
             Run.conversation_id == q.conversationId,
             AiConversation.user_id == q.userId,
-            AiConversation.resume_id == q.resumeId,
             AiConversation.is_deleted == 0,
         )
     )
@@ -59,3 +58,19 @@ async def active(db, uid, cid=None):
     if cid is not None:
         stmt = stmt.where(Run.conversation_id == cid).with_for_update()
     return await db.scalar(stmt)
+
+
+async def interrupted(db):
+    return await db.scalars(
+        select(Run).where(Run.status.in_(ACTIVE_RUNS)).with_for_update()
+    )
+
+
+async def redact(db, cid):
+    from sqlalchemy import update
+
+    await db.execute(
+        update(Run)
+        .where(Run.conversation_id == cid)
+        .values(run_config=None, request_hash="0" * 64)
+    )

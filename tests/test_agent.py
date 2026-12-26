@@ -1,23 +1,19 @@
 import asyncio
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from resumeplusai.agent.executor import ModelExecutor, should_finalize
-from resumeplusai.agent.ledger import Checkpoints
-from resumeplusai.agent.tools.handlers import resume
 from resumeplusai.app import create_app
+from resumeplusai.business.resume import client as resume
+from resumeplusai.business.resume.workspace import ResumeWorkspace
 from resumeplusai.core.contracts import ChatError
 from resumeplusai.core.settings import settings
 from resumeplusai.llm import client
 from resumeplusai.llm.catalog import load_catalog
 from resumeplusai.service.model_service import get_config
-from resumeplusai.service.streaming import StreamWriter
 
 
 def test_routes(monkeypatch):
@@ -57,7 +53,7 @@ def tool(i, name="read_resume_section", args=None):
 
 
 @pytest.fixture
-def agent(monkeypatch):
+def agent(monkeypatch, make_runner):
     def build(provider="QWEN"):
         monkeypatch.setattr(settings, provider.lower() + "_api_key", SecretStr("fake"))
         monkeypatch.setattr(settings, provider.lower() + "_enabled", True)
@@ -69,26 +65,9 @@ def agent(monkeypatch):
             for m in load_catalog().models
             if m.provider == provider and m.enabled
         )
-        a = ModelExecutor(get_config(code, settings), "hello")
-        a.req = SimpleNamespace(
-            userId=1, resumeId=1, requestId=uuid4(), versionId=None, baseHash="a" * 64
-        )
-        a.feed = StreamWriter().feed
-        a.initial_id = "first"
-        a.message_id = 1
-        a.saved = []
-
-        async def save(snapshot):
-            a.saved.append(snapshot)
-
-        a.checkpoint = Checkpoints(a.result, save)
-        return a
+        return make_runner(get_config(code, settings), "hello")
 
     return build
-
-
-async def consume(a):
-    return [part async for part in a.stream()]
 
 
 @pytest.mark.asyncio
@@ -100,7 +79,7 @@ async def test_sdk(agent, monkeypatch, provider):
     requests = []
 
     async def fake(self, request, **kwargs):
-        assert a.saved[-1].calls[-1]["status"] == "RUNNING"
+        assert a.saved[-1].model_calls[-1]["status"] == "RUNNING"
         requests.append(json.loads(request.content))
 
         def frame(delta=None, reason=None):
@@ -156,7 +135,7 @@ async def test_sdk(agent, monkeypatch, provider):
 
     monkeypatch.setattr(httpx2.AsyncClient, "send", fake)
     monkeypatch.setattr(resume, "request", AsyncMock(return_value={"sections": []}))
-    await consume(a)
+    await a.run()
     assert len(requests) == 2
     assert {t["function"]["name"] for t in requests[0]["tools"]} == {
         "read_resume",
@@ -166,13 +145,13 @@ async def test_sdk(agent, monkeypatch, provider):
     assert "## 首先理解用户意图" in requests[0]["messages"][0]["content"]
     assert requests[1]["messages"][-2]["reasoning_content"] == "think"
     assert requests[1]["messages"][-1]["tool_call_id"] == "a"
-    assert a.result.content == "hello" and a.result.thinking_content == "thinkthink"
-    assert a.result.metadata.usage.input_token_details["cache_read"] == 12
-    assert a.result.metadata.provider_request_id == "req"
-    assert a.result.metadata.usage.output_token_details["reasoning"] == 3
-    assert a.saved[0].calls[0]["status"] == "RUNNING"
+    assert a.state.content == "hello" and a.state.thinking_content == "thinkthink"
+    assert a.state.metadata.usage.input_token_details["cache_read"] == 12
+    assert a.state.metadata.provider_request_id == "req"
+    assert a.state.metadata.usage.output_token_details["reasoning"] == 3
+    assert a.saved[0].model_calls[0]["status"] == "RUNNING"
     with pytest.raises(RuntimeError):
-        await consume(a)
+        await a.run()
 
 
 @pytest.mark.asyncio
@@ -192,6 +171,7 @@ async def test_sdk(agent, monkeypatch, provider):
         "failed",
         "batch",
         "no_budget",
+        "partial_budget",
     ],
 )
 async def test_loop(monkeypatch, agent, case):
@@ -211,7 +191,9 @@ async def test_loop(monkeypatch, agent, case):
             yield {"content": "cut"}, False
         elif case == "oversize":
             yield tool(i, args={"contentId": "1" * 5000}), False
-        elif case in ("no_budget", "batch") and i == 1:
+        elif (case in ("no_budget", "batch") and i == 1) or (
+            case == "partial_budget" and i == 2
+        ):
             yield (
                 {
                     "tool_calls": [
@@ -261,8 +243,7 @@ async def test_loop(monkeypatch, agent, case):
                     "data": {"items": [{"description": "a"}]},
                 }
             ],
-            "original": {"content": "a"},
-            "document": {"content": "b"},
+            "suggestionCount": 1,
         }
     )
     if case in ("repair", "rejected"):
@@ -285,45 +266,61 @@ async def test_loop(monkeypatch, agent, case):
     }
     if case in errors:
         with pytest.raises(ChatError) as err:
-            await consume(a)
+            await a.run()
         assert err.value.code == errors[case]
         assert len(calls) == {"limit": 10}.get(case, 1)
     elif case == "stop":
         with pytest.raises(asyncio.CancelledError):
-            await consume(a)
-        assert a.result.calls[-1]["status"] == "CANCELLED"
+            await a.run()
+        assert a.state.model_calls[-1].status == "CANCELLED"
     else:
-        await consume(a)
+        await a.run()
         assert bool(calls[-1][1]) == (case in ("edit", "repair", "rejected"))
         assert (
             len(calls)
             == {
-                "repeat": 3,
+                "repeat": 4,
                 "edit": 3,
                 "repair": 4,
                 "last": 10,
                 "batch": 2,
+                "partial_budget": 3,
                 "rejected": 5,
                 "invalid": 10,
             }[case]
         )
+        if case == "partial_budget":
+            assert a.output == "done" and len(a.state.tool_calls) == 1
         if case == "invalid":
-            assert len(a.result.tools) == 9 and java.await_count == 0
-            assert all(t["error_code"] == "INVALID_ARGUMENT" for t in a.result.tools)
+            assert len(a.state.tool_calls) == 9 and java.await_count == 0
+            assert all(t.error_code == "INVALID_ARGUMENT" for t in a.state.tool_calls)
         if case == "rejected":
-            assert java.await_count == 4 and a.result.candidate
-            assert [r["status"] for r in a.result.tools] == [
+            assert (
+                java.await_count == 4
+                and a.tools.context.require(ResumeWorkspace).suggestion_count
+            )
+            assert [r.status for r in a.state.tool_calls] == [
                 "SUCCEEDED",
                 "FAILED",
                 "FAILED",
                 "SUCCEEDED",
             ]
         if case == "repeat":
-            assert len(calls[-1][0]) == 4
+            assert len(calls[-1][0]) == 8
         if case == "batch":
-            assert java.await_count == 1 and len(a.result.tools) == 16
+            assert java.await_count == 1 and len(a.state.tool_calls) == 16
+            outputs = [m for m in calls[-1][0] if m["role"] == "tool"]
+            assert [o["tool_call_id"] for o in outputs] == [f"t{i}" for i in range(16)]
+            assert (
+                sum("sections" in json.loads(o["content"])["data"] for o in outputs)
+                == 1
+            )
+            assert all("DUPLICATE_REQUEST" in o["content"] for o in outputs[1:])
         if case == "repair":
-            assert a.result.candidate and java.await_count == 3
+            assert (
+                a.tools.context.require(ResumeWorkspace).suggestion_count
+                and java.await_count == 3
+            )
             assert "INVALID_ENTRY" in calls[2][0][-1]["content"]
             assert (
                 java.await_args.kwargs["json"]["patch"]["sections"][0]["entries"][0][
@@ -331,10 +328,16 @@ async def test_loop(monkeypatch, agent, case):
                 ]
                 == 1
             )
-            assert [r["status"] for r in a.result.tools][-2:] == ["FAILED", "SUCCEEDED"]
+            assert [r.status for r in a.state.tool_calls][-2:] == [
+                "FAILED",
+                "SUCCEEDED",
+            ]
         if case == "edit":
-            assert a.result.candidate and java.await_count == 2
-            assert len(a.result.tools) == 2
+            assert (
+                a.tools.context.require(ResumeWorkspace).suggestion_count
+                and java.await_count == 2
+            )
+            assert len(a.state.tool_calls) == 2
             assert json.loads(calls[-1][0][-1]["content"])["data"]["applied"] is False
             patch = java.await_args.kwargs["json"]["patch"]
             assert patch["sections"][0]["entries"] == [
@@ -352,14 +355,22 @@ async def test_checkpoint_failure(agent, monkeypatch):
     monkeypatch.setattr(client, "stream", sdk)
     a.checkpoint.save = AsyncMock(side_effect=RuntimeError)
     with pytest.raises(RuntimeError):
-        await consume(a)
+        await a.run()
     sdk.assert_not_called()
 
 
-def test_budget():
-    req = {"name": "read_resume", "args": {}}
-    assert not should_finalize(15, [req], {})
-    assert should_finalize(15, [req, req], {})
+def test_budget(agent):
+    from resumeplusai.agent.tools.contracts import ToolCall, ToolRequest
+
+    a = agent()
+    state = a.state
+    req = ToolRequest("id", "read_resume", {}, 0)
+    state.tool_calls = [ToolCall(req, "m", 1, i, "read") for i in range(1, 16)]
+    call = state.start_call("id", False)
+    call.requests = [req]
+    assert not a.policy.over_budget(state, call)
+    call.requests.append(ToolRequest("other", "read_resume", {}, 1))
+    assert a.policy.over_budget(state, call)
 
 
 @pytest.mark.asyncio
@@ -418,7 +429,7 @@ async def test_recover_then_read_then_edit(agent, monkeypatch):
             },
             {"rejected": "INVALID_ENTRY"},
             {
-                "document": {"content": "ok"},
+                "suggestionCount": 1,
                 "sections": [
                     {
                         "type": "PROJECT",
@@ -431,10 +442,10 @@ async def test_recover_then_read_then_edit(agent, monkeypatch):
     )
     monkeypatch.setattr(client, "stream", stream)
     monkeypatch.setattr(resume, "request", java)
-    await consume(a)
-    assert a.result.candidate and len(calls) == 7
+    await a.run()
+    assert a.tools.context.require(ResumeWorkspace).suggestion_count and len(calls) == 7
     assert java.await_count == 3
-    assert len(a.result.tools) == 6
+    assert len(a.state.tool_calls) == 6
 
 
 @pytest.mark.asyncio
@@ -461,8 +472,7 @@ async def test_edit_read_edit_in_one_batch_and_revert(agent, monkeypatch):
         if not fields:
             return {"unchanged": True}
         return {
-            "original": {"private": "original"},
-            "document": {"private": "candidate"},
+            "suggestionCount": 1,
             "sections": rows(fields.get("name", "A"), fields.get("role", "开发")),
         }
 
@@ -494,9 +504,7 @@ async def test_edit_read_edit_in_one_batch_and_revert(agent, monkeypatch):
                 "name": "B",
             }
             if len(results) == 4:
-                assert a.result.candidate and a.result.original_document == {
-                    "private": "original"
-                }
+                assert a.tools.context.require(ResumeWorkspace).suggestion_count
             else:
                 assert results[4]["unchanged"] is True
                 assert results[5]["sections"][0]["items"][0]["name"] == "A"
@@ -519,9 +527,8 @@ async def test_edit_read_edit_in_one_batch_and_revert(agent, monkeypatch):
 
     monkeypatch.setattr(resume, "request", backend)
     monkeypatch.setattr(client, "stream", stream)
-    await consume(a)
+    await a.run()
     assert (
         len(patches) == 3
-        and a.result.candidate is None
-        and a.result.original_document is None
+        and not a.tools.context.require(ResumeWorkspace).suggestion_count
     )

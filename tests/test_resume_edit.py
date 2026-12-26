@@ -3,14 +3,15 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from resumeplusai.agent.tools.registry import discover_tools, registry
+from resumeplusai.agent.tools.registry import registry
+from resumeplusai.business.registry import discover_tools
+from resumeplusai.business.resume.editor import InvalidEdit, build_patch, plan_edit
+from resumeplusai.business.resume.operations import EditResumeArgs
+from resumeplusai.business.resume.reader import read
+from resumeplusai.business.resume.references import Snapshot
+from resumeplusai.business.resume.rich_text import html, markdown
+from resumeplusai.business.resume.schemas import ReadResumeSectionArgs
 from resumeplusai.llm.schema_adapter import adapt_tools
-from resumeplusai.resume.editor import InvalidEdit, build_patch, plan_edit
-from resumeplusai.resume.operations import EditResumeArgs
-from resumeplusai.resume.reader import read
-from resumeplusai.resume.references import Snapshot
-from resumeplusai.resume.rich_text import html, markdown
-from resumeplusai.resume.schemas import ReadResumeSectionArgs
 
 
 def snapshot():
@@ -225,6 +226,18 @@ def test_html():
     assert "<br>" in html("A\nB")
     assert "List&lt;T&gt;" in html("List<T>")
     assert html("a" * 70000) == "<p>" + "a" * 70000 + "</p>"
+    # 中文标点紧贴加粗往返不转义
+    for raw in [
+        "<p><strong>技术栈：</strong>FastAPI / LangChain</p>",
+        "<ul>\n<li><strong>业务与权限：</strong>设计稿件工作台</li>\n</ul>",
+        "<p>提升<strong>30%</strong>性能</p>",
+        "<p>负责<strong>（核心）</strong>开发</p>",
+    ]:
+        md = markdown(raw)
+        rendered = html(md)
+        assert rendered == raw
+        assert markdown(rendered) == md
+    assert html("2 * 3 * 4") == "<p>2 * 3 * 4</p>"
 
 
 def test_adapt():
