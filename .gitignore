@@ -11,4 +11,43 @@ dist/
 .ruff_cache/
 pytest-cache-files-*/
 
+### Local credentials and private files ###
+.envrc
+.direnv/
+.git-credentials
+.npmrc
+.pypirc
+.netrc
+_netrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.p8
+*.ppk
+id_rsa*
+id_ed25519*
+.secrets/
+*.log
+logs/
+
+### Test, build, and local editor artifacts ###
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.tox/
+.nox/
+.hypothesis/
+.ipynb_checkpoints/
+*.egg-info/
+.vscode/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
 docs/
