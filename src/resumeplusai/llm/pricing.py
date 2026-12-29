@@ -142,6 +142,7 @@ def apply_pricing(config, result, started):
 
 
 def summarize_costs(messages):
+    # TODO: 个人设置全局统计按 ai_model_call 经 ai_run 归属、时间和模型分币种汇总；不要与本消息汇总重复相加。
     totals, unknown = {}, 0
     for m in messages:
         if m.role != "assistant":

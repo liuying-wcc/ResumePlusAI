@@ -11,16 +11,6 @@ class Response(BaseModel):
     model_config = ConfigDict(strict=True)
 
 
-class LegacySkill(Response):
-    name: str | None = Field(None, description="旧版技能名称")
-    level: str | int | None = Field(None, description="该技能的熟练程度")
-
-
-class LegacySkillGroup(Response):
-    category: str | None = Field(None, description="旧版技能分类")
-    skills: list[LegacySkill] | None = Field(None, description="分类下的技能及熟练程度")
-
-
 class SectionData(Response):
     intent: dict | None = Field(None, description="抬头中的求职意向")
     items: list[dict] = Field(default_factory=list, description="列表模块中的脱敏条目")

@@ -71,7 +71,7 @@ class AiMessage(Base):
     protocol = mapped_column(JSON(none_as_null=True))
     __tablename__ = "ai_message"
     user_id = mapped_column(BigInteger, nullable=False)
-    conversation_id = mapped_column(BigInteger, index=True)
+    conversation_id = mapped_column(BigInteger)
     run_id = mapped_column(BigInteger, nullable=False)
     seq_no = mapped_column(BigInteger, nullable=False)
     role = mapped_column(String(16), nullable=False)

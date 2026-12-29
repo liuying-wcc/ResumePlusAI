@@ -5,6 +5,7 @@ from .context_service import initial_tokens
 
 
 def get_config(code, settings):
+    # TODO: 后续接入本人受保护的本机模型配置和连接验证；现阶段仅读环境密钥，不回显明文。
     model = get_model(code)
     if not model or not model.enabled:
         raise ChatError("MODEL_DISABLED", "模型未启用")
