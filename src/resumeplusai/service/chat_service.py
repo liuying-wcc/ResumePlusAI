@@ -62,7 +62,7 @@ async def execute(req: ChatRequest, writer: StreamWriter):
         )
     )
     try:
-        config = get_config(req.modelCode, settings)
+        config = await get_config(req.modelCode, req.userId, settings)
         result = await runner.run(
             config, prepare=chat.prepare, finish=chat.finish, error_handler=_safe_error
         )

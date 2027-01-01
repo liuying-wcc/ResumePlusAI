@@ -45,7 +45,7 @@ async def handle(q: Query):
         if q.action == "messages":
             return await message_service.page(db, c.id, q.before)
         if q.action == "detail":
-            models = configured(settings)
+            models = await configured(q.userId, settings)
             code = q.modelCode or c.model_code
             if not q.modelCode and code in ("QWEN", "DEEPSEEK"):
                 code = next((k for k, v in models.items() if v.provider == code), None)

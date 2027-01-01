@@ -84,6 +84,17 @@ class ModelsVO(BaseModel):
     models: list[ModelVO]
 
 
+class EnvStatusVO(BaseModel):
+    providers: dict[str, bool]
+
+
+class ModelTestVO(BaseModel):
+    ok: bool
+    latencyMs: int | None = None
+    errorCode: str | None = None
+    errorMessage: str | None = None
+
+
 class StopVO(BaseModel):
     requestId: str
     status: str

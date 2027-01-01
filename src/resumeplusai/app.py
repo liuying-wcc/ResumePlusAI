@@ -11,7 +11,7 @@ from .core.logging_config import configure_logging
 from .core.settings import settings
 from .infrastructure.java_client import java
 from .service import run_service, streaming
-from .service.model_service import configured
+from .service.model_service import env_status
 from .tasks.maintenance import start_maintenance_tasks, stop_maintenance_tasks
 
 log = logging.getLogger(__name__)
@@ -22,9 +22,9 @@ def check_configuration():
         log.warning(
             "未配置内部服务令牌，内部接口将拒绝请求。请为 Java 和 Python 设置相同的 AI_INTERNAL_SERVICE_TOKEN。"
         )
-    if not configured(settings):
-        log.warning(
-            "暂无可用模型，请检查 QWEN_API_KEY、DEEPSEEK_API_KEY、GLM_API_KEY 及对应的启用开关。"
+    if not any(env_status(settings)["providers"].values()):
+        log.info(
+            "环境变量未配置内置模型密钥，运行时将读取个人设置中的本机加密配置。"
         )
 
 
