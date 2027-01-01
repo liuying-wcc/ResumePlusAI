@@ -1,10 +1,10 @@
-"""按请求开始时的目录计算单次实时推理成本，不用本地上下文估算补齐用量。"""
+"""按请求开始时的公开定价目录计算单次实时推理成本，不用本地上下文估算补齐用量。"""
 
 import logging
 from datetime import timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
-from .catalog import PricingSnapshot, get_model, load_catalog
+from .catalog import PricingSnapshot, load_catalog, match_official_pricing
 
 BEIJING = timezone(timedelta(hours=8), "Asia/Shanghai")
 SCALE = Decimal("0.0000000001")
@@ -29,36 +29,36 @@ def resolve_price_tier(model, count):
 
 def calculate_cost(config, result, started):
     catalog = load_catalog()
-    model = get_model(config.code)
-    channel = catalog.providers[model.provider]
-    local = started.astimezone(BEIJING)
-    official = config.url.rstrip("/") == channel.base_url.rstrip("/") or (
-        config.provider == "DEEPSEEK" and config.url.rstrip("/") == "https://api.deepseek.com"
+    model, channel, official = match_official_pricing(
+        config.code, config.url, config.model
     )
+    local = started.astimezone(BEIJING)
+    currency = (channel.currency or catalog.currency) if (channel and official) else None
     base = dict(
-        modelCode=model.code,
+        modelCode=config.code,
         modelId=config.model,
-        modelVersion=model.version or config.model,
+        modelVersion=(model.version if model else None) or config.model,
         responseModel=result.metadata.response_model,
         provider=config.provider,
         channel="official" if official else "custom",
-        region=channel.region if official else "unknown",
-        protocol=channel.protocol,
-        currency=catalog.currency,
+        region=channel.region if (channel and official) else "unknown",
+        protocol=config.protocol,
+        currency=currency,
         unit=catalog.unit,
         timezone=catalog.timezone,
         calledAt=local,
         effectiveFrom=catalog.effective_from,
         pricingVersion=catalog.version,
-        source=model.source,
+        source=model.source if model else None,
     )
 
     def unknown(reason):
         return PricingSnapshot(**base, reason=reason)
 
     if (
-        not official
-        or config.model != model.model_id
+        model is None
+        or channel is None
+        or not official
         or started < catalog.effective_from
         or not model.tiers
     ):
@@ -129,11 +129,14 @@ def apply_pricing(config, result, started):
     try:
         snapshot = calculate_cost(config, result, started)
         result.pricing_snapshot = snapshot.model_dump(mode="json", exclude_none=True)
+        total = snapshot.amounts.get("total")
         if result.actual_cost is None:
             result.currency = (
-                snapshot.currency if snapshot.channel == "official" else None
+                snapshot.currency
+                if snapshot.channel == "official" and total is not None
+                else None
             )
-        result.estimated_cost = snapshot.amounts.get("total")
+        result.estimated_cost = total
     except Exception as exc:
         result.pricing_snapshot = {"reason": "PRICING_ERROR"}
         logging.warning(
@@ -142,7 +145,7 @@ def apply_pricing(config, result, started):
 
 
 def summarize_costs(messages):
-    # TODO: 个人设置全局统计按 ai_model_call 经 ai_run 归属、时间和模型分币种汇总；不要与本消息汇总重复相加。
+    # 个人设置全局统计在 Java 端按 ai_model_call JOIN ai_run 聚合，此处仅用于单会话详情展示。
     totals, unknown = {}, 0
     for m in messages:
         if m.role != "assistant":

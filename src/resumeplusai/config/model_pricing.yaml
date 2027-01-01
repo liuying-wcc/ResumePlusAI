@@ -1,6 +1,7 @@
-# 价格核实日作为本地版本起点，非供应商首次发布时间。实时文本调用，人民币/百万 Token。
+# 价格核实日作为本地版本起点，非供应商首次发布时间。实时文本调用，单位：每百万 Token。
+# 公开单价统一以此文件为唯一事实源；各供应商可覆盖 currency（未填则沿用顶层 CNY）。
 default_model: DS_V41_FLASH
-version: "2026-12-17"
+version: "2027-01-01"
 effective_from: "2026-12-17T00:00:00+08:00"
 timezone: Asia/Shanghai
 unit: 1000000
@@ -12,22 +13,51 @@ peak: [["09:00", "12:00"], ["14:00", "18:00"]]
 holidays:
   2026: ["01-01/01-03", "02-15/02-23", "04-04/04-06", "05-01/05-05", "06-19/06-21", "09-25/09-27", "10-01/10-07"]
   2027: ["01-01/01-03", "02-05/02-13", "04-03/04-05", "05-01/05-05", "06-09/06-09", "09-15/09-15", "10-01/10-07"]
+
 providers:
   DEEPSEEK:
     base_url: https://api.deepseek.com/beta
+    aliases:
+      - https://api.deepseek.com
+      - https://api.deepseek.com/v1
     region: CN
+    currency: CNY
     protocol: openai_chat
   QWEN:
     base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
     region: cn-beijing
+    currency: CNY
     protocol: openai_chat
   GLM:
     base_url: https://open.bigmodel.cn/api/paas/v4/
     region: CN
+    currency: CNY
+    protocol: openai_chat
+  OPENAI:
+    base_url: https://api.openai.com/v1
+    region: GLOBAL
+    currency: USD
+    protocol: openai_chat
+  GEMINI:
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    region: GLOBAL
+    currency: USD
+    protocol: openai_chat
+  KIMI:
+    base_url: https://api.moonshot.cn/v1
+    region: CN
+    currency: CNY
+    protocol: openai_chat
+  DOUBAO:
+    base_url: https://ark.cn-beijing.volces.com/api/v3
+    region: cn-beijing
+    currency: CNY
     protocol: openai_chat
 
 # max_output_tokens 是项目的请求预算。未启用显式缓存创建和 Batch。
+# 前 8 个为内置初始化模型；其余主流官方模型在用户添加对应官方供应商/模型后自动按 (官方地址 + model_id) 匹配计价。
 models:
+  # ---- DeepSeek（CNY · 峰谷分时）----
   - code: DS_V41_FLASH
     name: DeepSeek-V4.1-Flash
     model_id: deepseek-flash
@@ -52,6 +82,8 @@ models:
     tiers:
       - peak: {input: "9", cache_read: "0.30", output: "27"}
         off_peak: {input: "4.5", cache_read: "0.15", output: "13.5"}
+
+  # ---- 阿里云百炼 · 通义千问（CNY）----
   - code: QWEN4_MAX
     name: Qwen4-Max
     model_id: qwen4-max
@@ -82,6 +114,49 @@ models:
     source: https://www.qianwenai.com/models/qwen3.8-flash?region=cn-beijing
     tiers:
       - standard: {input: "0.8", cache_read: "0.1", output: "2.7"}
+  - code: QWEN_MAX
+    name: Qwen-Max
+    model_id: qwen-max
+    provider: QWEN
+    enabled: true
+    context_limit: 131072
+    max_output_tokens: 8192
+    source: https://help.aliyun.com/zh/model-studio/model-pricing
+    tiers:
+      - standard: {input: "2.5", cache_read: "0.5", output: "10"}
+  - code: QWEN_PLUS
+    name: Qwen-Plus
+    model_id: qwen-plus
+    provider: QWEN
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 16384
+    source: https://help.aliyun.com/zh/model-studio/model-pricing
+    tiers:
+      - up_to: 131072
+        standard: {input: "0.8", cache_read: "0.08", output: "2"}
+  - code: QWEN_TURBO
+    name: Qwen-Turbo
+    model_id: qwen-turbo
+    provider: QWEN
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 8192
+    source: https://help.aliyun.com/zh/model-studio/model-pricing
+    tiers:
+      - standard: {input: "0.3", cache_read: "0.03", output: "0.6"}
+  - code: QWEN_LONG
+    name: Qwen-Long
+    model_id: qwen-long
+    provider: QWEN
+    enabled: true
+    context_limit: 10000000
+    max_output_tokens: 8192
+    source: https://help.aliyun.com/zh/model-studio/model-pricing
+    tiers:
+      - standard: {input: "0.5", output: "2"}
+
+  # ---- 智谱 AI · GLM（CNY）----
   - code: GLM54
     name: GLM-5.4
     model_id: glm-5.4
@@ -112,3 +187,177 @@ models:
     source: https://docs.bigmodel.cn/cn/guide/start/pricing
     tiers:
       - standard: {input: "0.8", cache_read: "0.23", output: "2.8"}
+  - code: GLM4_PLUS
+    name: GLM-4-Plus
+    model_id: glm-4-plus
+    provider: GLM
+    enabled: true
+    context_limit: 131072
+    max_output_tokens: 8192
+    source: https://docs.bigmodel.cn/cn/guide/start/pricing
+    tiers:
+      - standard: {input: "5", cache_read: "2.5", output: "5"}
+  - code: GLM4_FLASH
+    name: GLM-4-Flash
+    model_id: glm-4-flash
+    provider: GLM
+    enabled: true
+    context_limit: 131072
+    max_output_tokens: 8192
+    source: https://docs.bigmodel.cn/cn/guide/start/pricing
+    tiers:
+      - standard: {input: "0", output: "0"}
+
+  # ---- OpenAI（USD）----
+  - code: GPT_5
+    name: GPT-5
+    model_id: gpt-5
+    provider: OPENAI
+    enabled: true
+    context_limit: 400000
+    max_output_tokens: 128000
+    source: https://openai.com/api/pricing/
+    tiers:
+      - standard: {input: "1.25", cache_read: "0.125", output: "10"}
+  - code: GPT_5_MINI
+    name: GPT-5-mini
+    model_id: gpt-5-mini
+    provider: OPENAI
+    enabled: true
+    context_limit: 400000
+    max_output_tokens: 128000
+    source: https://openai.com/api/pricing/
+    tiers:
+      - standard: {input: "0.25", cache_read: "0.025", output: "2"}
+  - code: GPT_41
+    name: GPT-4.1
+    model_id: gpt-4.1
+    provider: OPENAI
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 32768
+    source: https://openai.com/api/pricing/
+    tiers:
+      - standard: {input: "2", cache_read: "0.5", output: "8"}
+  - code: GPT_41_MINI
+    name: GPT-4.1-mini
+    model_id: gpt-4.1-mini
+    provider: OPENAI
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 32768
+    source: https://openai.com/api/pricing/
+    tiers:
+      - standard: {input: "0.4", cache_read: "0.1", output: "1.6"}
+  - code: GPT_4O
+    name: GPT-4o
+    model_id: gpt-4o
+    provider: OPENAI
+    enabled: true
+    context_limit: 128000
+    max_output_tokens: 16384
+    source: https://openai.com/api/pricing/
+    tiers:
+      - standard: {input: "2.5", cache_read: "1.25", output: "10"}
+
+  # ---- Google Gemini · OpenAI 兼容入口（USD）----
+  - code: GEMINI_25_PRO
+    name: Gemini-2.5-Pro
+    model_id: gemini-2.5-pro
+    provider: GEMINI
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 65536
+    source: https://ai.google.dev/gemini-api/docs/pricing
+    tiers:
+      - standard: {input: "1.25", cache_read: "0.125", output: "10"}
+  - code: GEMINI_25_FLASH
+    name: Gemini-2.5-Flash
+    model_id: gemini-2.5-flash
+    provider: GEMINI
+    enabled: true
+    context_limit: 1000000
+    max_output_tokens: 65536
+    source: https://ai.google.dev/gemini-api/docs/pricing
+    tiers:
+      - standard: {input: "0.3", cache_read: "0.03", output: "2.5"}
+
+  # ---- 月之暗面 · Kimi（CNY）----
+  - code: KIMI_K26
+    name: Kimi-K2.6
+    model_id: kimi-k2.6
+    provider: KIMI
+    enabled: true
+    context_limit: 262144
+    max_output_tokens: 16384
+    source: https://platform.moonshot.cn/docs/pricing/chat
+    tiers:
+      - standard: {input: "6.5", cache_read: "1.1", output: "27"}
+  - code: KIMI_K25
+    name: Kimi-K2.5
+    model_id: kimi-k2.5
+    provider: KIMI
+    enabled: true
+    context_limit: 262144
+    max_output_tokens: 16384
+    source: https://platform.moonshot.cn/docs/pricing/chat
+    tiers:
+      - standard: {input: "4", cache_read: "0.7", output: "21"}
+  - code: MOONSHOT_V1_32K
+    name: Moonshot-V1-32K
+    model_id: moonshot-v1-32k
+    provider: KIMI
+    enabled: true
+    context_limit: 32768
+    max_output_tokens: 8192
+    source: https://platform.moonshot.cn/docs/pricing/chat
+    tiers:
+      - standard: {input: "5", output: "20"}
+  - code: MOONSHOT_V1_128K
+    name: Moonshot-V1-128K
+    model_id: moonshot-v1-128k
+    provider: KIMI
+    enabled: true
+    context_limit: 131072
+    max_output_tokens: 8192
+    source: https://platform.moonshot.cn/docs/pricing/chat
+    tiers:
+      - standard: {input: "10", output: "30"}
+
+  # ---- 火山引擎 · 豆包（CNY）----
+  - code: DOUBAO_SEED_16
+    name: Doubao-Seed-1.6
+    model_id: doubao-seed-1-6
+    provider: DOUBAO
+    enabled: true
+    context_limit: 262144
+    max_output_tokens: 16384
+    source: https://www.volcengine.com/docs/82379/1544106
+    tiers:
+      - up_to: 32768
+        standard: {input: "0.8", cache_read: "0.16", output: "8"}
+      - up_to: 131072
+        standard: {input: "1.2", cache_read: "0.16", output: "16"}
+      - up_to: 262144
+        standard: {input: "2.4", cache_read: "0.16", output: "24"}
+  - code: DOUBAO_SEED_16_FLASH
+    name: Doubao-Seed-1.6-Flash
+    model_id: doubao-seed-1-6-flash
+    provider: DOUBAO
+    enabled: true
+    context_limit: 262144
+    max_output_tokens: 16384
+    source: https://www.volcengine.com/docs/82379/1544106
+    tiers:
+      - up_to: 32768
+        standard: {input: "0.15", cache_read: "0.03", output: "1.5"}
+  - code: DOUBAO_15_PRO_32K
+    name: Doubao-1.5-Pro-32K
+    model_id: doubao-1-5-pro-32k
+    provider: DOUBAO
+    enabled: true
+    context_limit: 32768
+    max_output_tokens: 12288
+    source: https://www.volcengine.com/docs/82379/1544106
+    tiers:
+      - standard: {input: "0.8", cache_read: "0.16", output: "2"}

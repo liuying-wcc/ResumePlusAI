@@ -14,8 +14,6 @@ from pydantic import (
     model_validator,
 )
 
-from ..core.contracts import ModelProvider
-
 Price = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 
 
@@ -47,16 +45,23 @@ class PricingTier(Rule):
 
 class Channel(Rule):
     base_url: str = Field(pattern=r"^https://[^?#@]+$")
+    aliases: list[str] = []
     region: str
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     protocol: Literal["openai_chat"]
+
+    def matches_url(self, url: str) -> bool:
+        target = url.strip().rstrip("/").lower()
+        candidates = (self.base_url, *self.aliases)
+        return any(target == item.strip().rstrip("/").lower() for item in candidates)
 
 
 class ModelPricing(Rule):
-    code: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,19}$")
+    code: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")
     name: str = Field(min_length=1)
     model_id: str = Field(min_length=1, max_length=128)
     version: str | None = None
-    provider: ModelProvider
+    provider: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")
     enabled: bool
     context_limit: PositiveInt
     max_output_tokens: PositiveInt
@@ -84,7 +89,7 @@ class Catalog(Rule):
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     peak: list[tuple[time, time]]
     holidays: dict[int, list[str]]
-    providers: dict[ModelProvider, Channel]
+    providers: dict[str, Channel]
     models: list[ModelPricing]
 
     @model_validator(mode="after")
@@ -118,13 +123,13 @@ class PricingSnapshot(Rule):
     channel: str
     region: str
     protocol: str
-    currency: str
+    currency: str | None = None
     unit: int
     timezone: str
     calledAt: datetime
     effectiveFrom: datetime
     pricingVersion: str
-    source: str
+    source: str | None = None
     period: str | None = None
     tier: int | None = None
     upTo: int | None = None
@@ -140,11 +145,32 @@ def load_catalog() -> Catalog:
     return Catalog.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
-def get_model(code):
+def get_model(code: str) -> ModelPricing | None:
     return next((m for m in load_catalog().models if m.code == code), None)
 
 
-def display_name(model_id):
+def match_official_pricing(
+    code: str, base_url: str, model_id: str
+) -> tuple[ModelPricing | None, Channel | None, bool]:
+    """按 code 或 (官方接口地址, model_id) 匹配公开单价；非官方地址返回 official=False。"""
+    catalog = load_catalog()
+    by_code = get_model(code)
+    if by_code is not None:
+        channel = catalog.providers[by_code.provider]
+        if channel.matches_url(base_url) and by_code.model_id == model_id:
+            return by_code, channel, True
+    for entry in catalog.models:
+        if entry.model_id != model_id:
+            continue
+        channel = catalog.providers[entry.provider]
+        if channel.matches_url(base_url):
+            return entry, channel, True
+    if by_code is not None:
+        return by_code, catalog.providers[by_code.provider], False
+    return None, None, False
+
+
+def display_name(model_id: str) -> str:
     return next(
         (m.name for m in load_catalog().models if m.model_id == model_id), model_id
     )

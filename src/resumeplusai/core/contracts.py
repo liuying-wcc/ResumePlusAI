@@ -32,12 +32,6 @@ class MessageRole(StrEnum):
     TOOL = "tool"
 
 
-class ModelProvider(StrEnum):
-    GLM = "GLM"
-    QWEN = "QWEN"
-    DEEPSEEK = "DEEPSEEK"
-
-
 class ChatError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
