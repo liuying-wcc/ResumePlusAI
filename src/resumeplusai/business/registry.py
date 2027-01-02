@@ -1,4 +1,9 @@
-"""只发现应用内 business 包下有 module.py 的业务子包。"""
+"""只发现应用内 business 包下有 module.py 的业务子包。
+
+- 控制面（SystemMessage）：所有插件只通过 INSTRUCTIONS / instructions(req) 提供纯静态规则，严禁混入业务数据；
+- 数据面（交替上下文消息对）：动态业务上下文（如岗位 JD）通过 context_messages(req) 独立返回，在对话中间按业务拆条注入；
+- 工具面：启动阶段一次性静态注册并冻结（registry.freeze），运行时仅按启用插件返回稳定视图。
+"""
 
 import importlib
 import pkgutil
@@ -6,7 +11,10 @@ from functools import cache
 from importlib.util import find_spec
 from types import ModuleType
 
+from ..agent.messages import AssistantMessage, UserMessage
 from ..agent.tools.registry import ToolRegistry, registry
+
+ContextPair = tuple[UserMessage, AssistantMessage]
 
 
 @cache
@@ -58,11 +66,26 @@ def build_dependencies(req) -> dict[type, object]:
 
 
 def instructions(req=None) -> str:
-    return "\n\n".join(
-        module.INSTRUCTIONS
-        for module in _enabled(req)
-        if getattr(module, "INSTRUCTIONS", "")
-    )
+    """收集启用插件的控制面静态规则（严禁返回业务数据）。"""
+    parts = []
+    for module in _enabled(req):
+        dynamic = getattr(module, "instructions", None)
+        text = dynamic(req) if callable(dynamic) else getattr(module, "INSTRUCTIONS", "")
+        if text and text.strip():
+            parts.append(text.strip())
+    return "\n\n".join(parts)
+
+
+def context_messages(req) -> list[ContextPair]:
+    """收集启用插件在对话中间独立注入的业务数据消息对（user 数据模板 + assistant 锚定回执）。"""
+    if req is None:
+        return []
+    pairs: list[ContextPair] = []
+    for module in _enabled(req):
+        provide = getattr(module, "context_messages", None)
+        if callable(provide):
+            pairs.extend(provide(req))
+    return pairs
 
 
 def final_reminder(req, dependencies: dict[type, object]) -> str:
