@@ -173,9 +173,13 @@ def test_recommend_to_module_payload_all_9_modules():
 
     skill = to_module_payload(
         "SKILL",
-        RichListRecommendOutput(items=[RichItemDraft(name="后端", content="精通 Java / Redis")]),
+        RichListRecommendOutput(
+            items=[RichItemDraft(name="后端", priority="primary", content="精通 Java / Redis")],
+            missingSkills=["RabbitMQ"],
+        ),
     )
     assert skill["items"][0]["name"] == "后端"
+    assert skill["items"][0]["priority"] == "primary"
 
     honors = to_module_payload(
         "HONORS",
@@ -211,9 +215,11 @@ def test_recommend_to_module_payload_all_9_modules():
         ),
     )
     assert work["items"][0]["endDate"] == ""
+    assert work["items"][0]["priority"] == "primary"
+    # 未入选的 selected=False 要点会被过滤掉，不展示满屏删除线
+    assert len(work["items"][0]["bullets"]) == 1
     assert work["items"][0]["bullets"][0]["id"] == "keep-1"
     assert work["items"][0]["bullets"][0]["selected"] is True
-    assert work["items"][0]["bullets"][1]["selected"] is False
 
     intern = to_module_payload("INTERN", ExperienceRecommendOutput(items=[]))
     assert intern == {"items": []}
@@ -315,13 +321,13 @@ async def test_recommend_step_sse_emits_stage_thinking_result_done_and_alternati
     assert "ready" in names
     stages = [data["stage"] for name, data in events if name == "stage"]
     assert stages == ["analyzing", "generating", "formatting"]
-    assert "thinking_start" in names
-    assert "thinking_delta" in names
-    assert "thinking_end" in names
+    # 简洁生成页不向外推送流式思考事件
+    assert "thinking_delta" not in names
     assert "text" not in names
     result_data = next(data for name, data in events if name == "result")
     assert result_data["moduleType"] == "BASIC"
     assert result_data["empty"] is False
+    assert result_data["missingSkills"] == []
     assert result_data["data"]["intent"]["position"] == "资深 Java 后端工程师"
     assert names[-1] == "done"
 
