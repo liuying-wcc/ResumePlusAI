@@ -163,7 +163,7 @@ EVENT_FIELDS = {
     "thinking_end": {"messageId", "callNo", "thinkingDurationMs"},
     "text": _delta,
     "thinking_delta": _delta,
-    "result": {"requestId", "moduleType", "data", "rationale", "empty"},
+    "result": {"requestId", "moduleType", "data", "rationale", "missingSkills", "empty"},
     "tool_start": _tool,
     "tool_end": _tool,
     "tool_error": _tool | {"reason"},

@@ -1,11 +1,13 @@
 """分步推荐 9 大标准模块结构化输出 Schema 与路线 B moduleData 转换器。"""
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..resume.rich_text import html
+
+PriorityTier = Literal["primary", "secondary"]
 
 
 class RecommendModel(BaseModel):
@@ -17,19 +19,24 @@ class BasicRecommendOutput(RecommendModel):
     city: str = Field("", description="结合岗位城市建议的期望城市，无则留空")
     salary: str = Field("", description="结合岗位薪资区间建议的期望薪资，不确定则留空")
     status: str = Field("", description="求职状态建议，不确定则留空")
-    rationale: str = Field("", description="简明推荐说明（1–2 句）")
+    rationale: str = Field("", description="简明推荐说明（1–2 句，不超过 45 字）")
 
 
 class RichItemDraft(RecommendModel):
     sourceId: str | None = Field(None, description="引用的基础简历素材 ID（如有）")
-    name: str = Field("", description="技能分组辨认名（仅 SKILL 可选）")
+    name: str = Field("", description="技能分组名称（SKILL 必填）")
+    priority: PriorityTier = Field("primary", description="重要度：primary=核心要求，secondary=精简加分")
     content: str = Field(..., min_length=1, description="定制后的 Markdown 正文")
-    reason: str = Field("", description="简短入选/定制理由（不超过 40 字）")
+    reason: str = Field("", description="简短入选理由（不超过 25 字）")
 
 
 class RichListRecommendOutput(RecommendModel):
     items: list[RichItemDraft] = Field(default_factory=list)
-    rationale: str = Field("", description="整体推荐说明（1–2 句）")
+    missingSkills: list[str] = Field(
+        default_factory=list,
+        description="仅 SKILL 填写：岗位核心要求中提及但用户素材与前序经历均未体现的关键词（最多 5 项，不写入正文）",
+    )
+    rationale: str = Field("", description="整体推荐说明（1–2 句，不超过 45 字）")
 
 
 class EducationDraft(RecommendModel):
@@ -60,6 +67,7 @@ class BulletDraft(RecommendModel):
 
 class ExperienceDraft(RecommendModel):
     sourceId: str | None = None
+    priority: PriorityTier = Field("primary", description="重要度：primary=重点匹配，secondary=辅助加分")
     company: str = ""
     role: str = ""
     department: str = ""
@@ -68,16 +76,17 @@ class ExperienceDraft(RecommendModel):
     isCurrent: bool = False
     techStack: list[str] = Field(default_factory=list)
     bullets: list[BulletDraft] = Field(default_factory=list)
-    reason: str = ""
+    reason: str = Field("", description="简短匹配要点（不超过 25 字）")
 
 
 class ExperienceRecommendOutput(RecommendModel):
     items: list[ExperienceDraft] = Field(default_factory=list)
-    rationale: str = ""
+    rationale: str = Field("", description="整体推荐说明（1–2 句，不超过 45 字）")
 
 
 class ProjectDraft(RecommendModel):
     sourceId: str | None = None
+    priority: PriorityTier = Field("primary", description="重要度：primary=重点匹配，secondary=辅助加分")
     name: str = ""
     role: str = ""
     startDate: str = ""
@@ -87,12 +96,12 @@ class ProjectDraft(RecommendModel):
     techStack: list[str] = Field(default_factory=list)
     description: str = ""
     highlights: list[BulletDraft] = Field(default_factory=list)
-    reason: str = ""
+    reason: str = Field("", description="简短匹配要点（不超过 25 字）")
 
 
 class ProjectRecommendOutput(RecommendModel):
     items: list[ProjectDraft] = Field(default_factory=list)
-    rationale: str = ""
+    rationale: str = Field("", description="整体推荐说明（1–2 句，不超过 45 字）")
 
 
 class OpensourceDraft(RecommendModel):
@@ -130,14 +139,17 @@ def _gen_item_id(existing: str | None = None) -> str:
 
 
 def _convert_bullets(bullets: list[BulletDraft]) -> list[dict[str, Any]]:
+    non_empty = [b for b in bullets if b.content and b.content.strip()]
+    # 只保留建议写入的要点；若模型误将全部要点标为 False 则保底保留全部避免卡片空白
+    selected_only = [b for b in non_empty if b.selected]
+    effective = selected_only or non_empty
     return [
         {
             "id": _gen_item_id(b.id),
-            "content": html(b.content) if b.content else "",
-            "selected": bool(b.selected),
+            "content": html(b.content),
+            "selected": True,
         }
-        for b in bullets
-        if b.content and b.content.strip()
+        for b in effective
     ]
 
 
@@ -162,8 +174,10 @@ def to_module_payload(module_type: str, output: RecommendModel) -> dict[str, Any
                 "id": _gen_item_id(),
                 "content": html(draft.content),
             }
-            if module_type == "SKILL" and draft.name.strip():
-                row["name"] = draft.name.strip()
+            if module_type == "SKILL":
+                if draft.name.strip():
+                    row["name"] = draft.name.strip()
+                row["priority"] = draft.priority
             if draft.sourceId:
                 row["sourceId"] = draft.sourceId
             if draft.reason:
@@ -204,6 +218,7 @@ def to_module_payload(module_type: str, output: RecommendModel) -> dict[str, Any
                     "startDate": d.startDate.strip(),
                     "endDate": "" if d.isCurrent else d.endDate.strip(),
                     "isCurrent": bool(d.isCurrent),
+                    "priority": d.priority,
                     "techStack": [t.strip() for t in d.techStack if t.strip()][:30],
                     "bullets": _convert_bullets(d.bullets),
                     **({"sourceId": d.sourceId} if d.sourceId else {}),
@@ -223,6 +238,7 @@ def to_module_payload(module_type: str, output: RecommendModel) -> dict[str, Any
                     "startDate": d.startDate.strip(),
                     "endDate": "" if d.isCurrent else d.endDate.strip(),
                     "isCurrent": bool(d.isCurrent),
+                    "priority": d.priority,
                     "link": d.link.strip(),
                     "techStack": [t.strip() for t in d.techStack if t.strip()][:30],
                     "description": d.description.strip(),

@@ -33,21 +33,14 @@ class _RecommendStreamEvents:
 
     def begin_call(self, number: int):
         self.feed.call_no = number
-        if number == 1:
-            self.feed.publish(
-                event("stage", stage="generating", label=f"正在生成「{self.label}」定制建议")
-            )
-        else:
-            self.feed.publish(
-                event("stage", stage="refining", label=f"正在校准「{self.label}」输出结构")
-            )
+        self.feed.publish(event("stage", stage="generating", label="筛选并润色内容"))
 
     def delta(self, part):
-        if part.kind == "thinking_delta":
-            self.feed.publish(None, part.text, self.message_id, "thinking_delta")
+        # 分步生成界面不展示模型原始思考流，保持进度区安静简洁
+        pass
 
     def end_thinking(self, duration_ms: int):
-        self.feed.end_thinking(self.message_id, duration_ms)
+        pass
 
     def tool(self, kind: str, **data):
         pass
@@ -94,7 +87,7 @@ async def _execute_step(req: RecommendStepRequest, writer: StreamWriter):
         ctx.listeners.append(_RecommendStreamEvents(writer.feed, execution.assistant, label))
         ctx.messages.history = append_context_pairs(ctx.messages.history, context_pairs)
         await writer.ready(execution)
-        await writer.stage("analyzing", f"正在结合目标岗位与前序上下文分析「{label}」")
+        await writer.stage("analyzing", "读取岗位要求")
 
     async def finish(ctx: RunContext, snapshot, error):
         writer.control.begin_finalization()
@@ -141,18 +134,24 @@ async def _execute_step(req: RecommendStepRequest, writer: StreamWriter):
     if not isinstance(result.output, output_model):
         return await writer.error(ChatError("AI_UNAVAILABLE", "推荐结果格式校验未通过，请重试"), result.detail)
 
-    await writer.stage("formatting", f"正在整理「{label}」推荐结果")
+    await writer.stage("formatting", "生成建议结果")
     payload = to_module_payload(req.moduleType, result.output)
     is_empty = (
         not any(payload["intent"].values())
         if req.moduleType == "BASIC"
         else len(payload.get("items") or []) == 0
     )
+    missing_skills = [
+        s.strip()
+        for s in (getattr(result.output, "missingSkills", None) or [])
+        if isinstance(s, str) and s.strip()
+    ][:5]
     await writer.result(
         requestId=str(req.requestId),
         moduleType=req.moduleType,
         data=payload,
         rationale=(getattr(result.output, "rationale", "") or "").strip(),
+        missingSkills=missing_skills,
         empty=is_empty,
     )
     await writer.done(result.detail or {}, config.limit, None)
