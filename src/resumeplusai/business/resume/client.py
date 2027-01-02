@@ -12,6 +12,9 @@ TOOL_TIMEOUT = 10
 CORRECTIONS = {
     "INVALID_ENTRY": "请核对目标模块、条目和字段类型。",
     "INVALID_SECTION": "检查模块类型、名称和排列，同类原生模块只保留一个。",
+    "BUILTIN_SECTION_IMMUTABLE": "九大内置标准模块不可删除或重复新增；若不展示请清空其条目，仅 CUSTOM 允许增删整模块。",
+    "MISSING_SECTION": "补丁遗漏了已有模块，请先读取完整简历后再提交。",
+    "INVALID_URL": "公开链接必须为合法的 http 或 https 地址，且不得包含内嵌账号密码。",
     "PROTECTED_VALUE": "原字段含脱敏信息，保留原有脱敏标记及顺序，或改为编辑其他字段。",
     "INVALID_MARKUP": "请使用普通文本或 Markdown 标题、列表、强调和段落。",
 }

@@ -15,7 +15,7 @@ class SectionData(Response):
     intent: dict | None = Field(None, description="抬头中的求职意向")
     items: list[dict] = Field(default_factory=list, description="列表模块中的脱敏条目")
     title: str | None = Field(None, description="自定义模块标题")
-    content: str | None = Field(None, description="自定义或荣誉模块的脱敏富文本")
+    content: str | None = Field(None, description="自定义模块的脱敏富文本")
 
 
 class ResumeRow(Response):

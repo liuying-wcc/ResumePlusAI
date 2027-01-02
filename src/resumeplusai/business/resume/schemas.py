@@ -1,4 +1,4 @@
-"""模型可见的业务字段。读取和写入共用业务语义，操作规则在操作模型中定义。"""
+"""路线 B 全 10 类简历模块的模型可见字段契约（9 大内置标准模块 + CUSTOM）。"""
 
 from typing import Literal, Self
 
@@ -12,83 +12,144 @@ class Input(BaseModel):
 class Basic(Input):
     position: str | None = Field(None, description="期望应聘的职位名称")
     city: str | None = Field(None, description="期望工作的城市")
-    salary: str | None = Field(None, description="期望薪资文本，如 15k-25k 或面议")
-    status: str | None = Field(None, description="用户当前的求职状态")
+    salary: str | None = Field(None, description="期望薪资文本，如 25k-35k 或面议")
+    status: str | None = Field(None, description="当前求职状态")
 
 
-class Period(Input):
-    startDate: str | None = Field(None, description="经历开始年月，如 2024-01")
-    endDate: str | None = Field(
-        None, description="经历结束年月，如 2025-06，仍在持续时为“至今”"
-    )
+class RichBody(Input):
+    content: str | None = Field(None, description="正文，支持 Markdown")
 
 
-class Work(Period):
-    company: str | None = Field(None, description="任职公司或组织名称")
-    position: str | None = Field(None, description="用户在该单位实际担任的职位")
-    description: str | None = Field(
-        None, description="工作职责、主要工作及实际成果，支持 Markdown"
-    )
+class Summary(RichBody):
+    content: str | None = Field(None, description="个人总结正文，支持 Markdown")
 
 
-class Education(Period):
+class Honors(RichBody):
+    content: str | None = Field(None, description="荣誉与证书正文，支持 Markdown")
+
+
+class Skill(RichBody):
+    name: str | None = Field(None, description="可选的技能分组辨认名")
+    content: str | None = Field(None, description="专业技能正文，支持 Markdown")
+
+
+class Education(Input):
     school: str | None = Field(None, description="就读院校名称")
     major: str | None = Field(None, description="所学专业名称")
     degree: str | None = Field(None, description="学历层次，如本科、硕士")
     studyType: str | None = Field(None, description="学习形式，如全日制、非全日制")
+    startDate: str | None = Field(None, description="入学年月，格式 YYYY.MM")
+    endDate: str | None = Field(None, description="毕业年月，格式 YYYY.MM")
+    expectedGraduation: bool | None = Field(None, description="是否预计毕业")
+    gpa: str | None = Field(None, description="GPA，如 3.8/4.0")
+    rank: str | None = Field(None, description="专业排名，如前 5%")
+    courses: str | None = Field(None, description="核心主修课程")
+
+
+class Experience(Input):
+    company: str | None = Field(None, description="公司或组织名称")
+    role: str | None = Field(None, description="担任职位名称")
+    department: str | None = Field(None, description="所在部门")
+    startDate: str | None = Field(None, description="开始年月，格式 YYYY.MM")
+    endDate: str | None = Field(None, description="结束年月，格式 YYYY.MM（在职可为空）")
+    isCurrent: bool | None = Field(None, description="是否至今仍在职/在实习")
+    techStack: list[str] | None = Field(None, description="核心技术栈标签列表")
+    bullets: list[str] | None = Field(
+        None,
+        description="职责与成果要点列表，每条支持 Markdown；整组替换，追加时保留原项",
+    )
+
+
+class Work(Experience):
+    pass
+
+
+class Intern(Experience):
+    pass
 
 
 class Project(Input):
     name: str | None = Field(None, description="项目名称")
-    role: str | None = Field(None, description="用户在项目中承担的角色")
-    description: str | None = Field(
-        None, description="项目背景、个人职责及主要工作，支持 Markdown"
-    )
+    role: str | None = Field(None, description="在项目中担任的角色")
+    startDate: str | None = Field(None, description="开始年月，格式 YYYY.MM")
+    endDate: str | None = Field(None, description="结束年月，格式 YYYY.MM（进行中可为空）")
+    isCurrent: bool | None = Field(None, description="是否仍在进行中")
+    link: str | None = Field(None, description="项目公开链接（合法 http/https URL）")
+    techStack: list[str] | None = Field(None, description="项目技术栈标签列表")
+    description: str | None = Field(None, description="项目背景与简介（纯文本）")
     highlights: list[str] | None = Field(
-        None, description="项目亮点或实际成果，每项一条纯文本"
+        None,
+        description="项目亮点与成果列表，每条支持 Markdown；整组替换，追加时保留原项",
     )
 
 
-class Body(Input):
-    content: str | None = Field(None, description="正文，支持 Markdown")
-
-
-class Skill(Body):
-    content: str | None = Field(
-        None, description="掌握的专业技能及熟练程度，支持 Markdown"
+class Opensource(Input):
+    projectName: str | None = Field(None, description="开源项目名称")
+    date: str | None = Field(None, description="贡献时间，格式 YYYY.MM")
+    projectUrl: str | None = Field(None, description="项目主页或仓库公开链接（http/https）")
+    contributionUrl: str | None = Field(
+        None, description="PR / Commit / Issue 公开链接（http/https）"
     )
+    description: str | None = Field(None, description="开源贡献说明，支持 Markdown")
 
 
-class Honors(Body):
-    content: str | None = Field(None, description="获得的荣誉及奖项，支持 Markdown")
-
-
-class Custom(Body):
+class Custom(RichBody):
+    title: str | None = Field(None, description="自定义模块展示标题，不可为空且不超过 50 字")
     content: str | None = Field(None, description="自定义模块正文，支持 Markdown")
-    title: str | None = Field(None, description="自定义模块的展示标题，设置时不可为空")
 
 
 MODELS = {
     "BASIC": Basic,
-    "WORK": Work,
+    "SUMMARY": Summary,
     "EDU": Education,
+    "WORK": Work,
+    "INTERN": Intern,
     "PROJECT": Project,
+    "OPENSOURCE": Opensource,
     "SKILL": Skill,
-    "CUSTOM": Custom,
     "HONORS": Honors,
+    "CUSTOM": Custom,
 }
+
 LABELS = {
     "BASIC": "求职意向",
+    "SUMMARY": "个人总结",
     "EDU": "教育经历",
     "WORK": "工作经历",
+    "INTERN": "实习经历",
     "PROJECT": "项目经历",
+    "OPENSOURCE": "开源贡献",
     "SKILL": "专业技能",
-    "HONORS": "荣誉奖项",
+    "HONORS": "荣誉与证书",
     "CUSTOM": "自定义模块",
 }
-LISTS = {"WORK", "EDU", "PROJECT", "SKILL"}
-Kind = Literal["BASIC", "WORK", "EDU", "PROJECT", "SKILL", "CUSTOM", "HONORS"]
 
+# 路线 B 下除 BASIC 与 CUSTOM 外，其余 8 大标准内容模块均为 items 列表结构。
+LISTS = {
+    "SUMMARY",
+    "EDU",
+    "WORK",
+    "INTERN",
+    "PROJECT",
+    "OPENSOURCE",
+    "SKILL",
+    "HONORS",
+}
+
+BUILTIN_KINDS = {"BASIC"} | LISTS
+
+Kind = Literal[
+    "BASIC",
+    "SUMMARY",
+    "EDU",
+    "WORK",
+    "INTERN",
+    "PROJECT",
+    "OPENSOURCE",
+    "SKILL",
+    "HONORS",
+    "CUSTOM",
+]
 
 KIND_DESCRIPTION = "简历模块类型，" + "，".join(
     f"{key} 为{label}" for key, label in LABELS.items()

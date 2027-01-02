@@ -1,25 +1,35 @@
-"""从本轮工作副本投影可见字段，过滤内部标识并将富文本转换为 Markdown。"""
+"""从本轮工作副本投影路线 B 10 模块可见字段，过滤内部标识并将富文本转换为 Markdown。"""
 
 from .results import ReadResumeResult
 from .rich_text import markdown
 from .schemas import LISTS, MODELS
 
 
-def visible_fields(kind, data):
+def _bullets_to_markdown(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    lines = []
+    for elem in raw:
+        if isinstance(elem, dict):
+            content = elem.get("content")
+            lines.append(markdown(content) if isinstance(content, str) and content else "")
+        elif isinstance(elem, str):
+            lines.append(markdown(elem) if elem else "")
+    return lines
+
+
+def visible_fields(kind: str, data: dict) -> dict:
     if kind == "BASIC":
         data = data.get("intent") or {}
     fields = {key: data[key] for key in MODELS[kind].model_fields if key in data}
-    for key in ("content", "description"):
-        if isinstance(fields.get(key), str):
-            fields[key] = markdown(fields[key])
-    if kind in LISTS and "text" in data:
-        fields["text"] = data["text"]
-    if kind == "WORK" and data.get("current") not in (None, ""):
-        current = data["current"]
-        fields["current"] = {"true": True, "false": False}.get(current, current)
-    if kind == "SKILL":
-        if "level" in data:
-            fields["level"] = data["level"]
+    if isinstance(fields.get("content"), str):
+        fields["content"] = markdown(fields["content"])
+    if kind == "OPENSOURCE" and isinstance(fields.get("description"), str):
+        fields["description"] = markdown(fields["description"])
+    if kind in ("WORK", "INTERN") and "bullets" in fields:
+        fields["bullets"] = _bullets_to_markdown(fields["bullets"])
+    if kind == "PROJECT" and "highlights" in fields:
+        fields["highlights"] = _bullets_to_markdown(fields["highlights"])
     return fields
 
 
