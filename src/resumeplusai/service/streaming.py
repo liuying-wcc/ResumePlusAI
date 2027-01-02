@@ -183,6 +183,8 @@ class Broadcast:
                 (
                     "event: tool_",
                     "event: ready",
+                    "event: stage",
+                    "event: result",
                     "event: done",
                     "event: error",
                     "event: thinking_end",
@@ -227,10 +229,18 @@ class StreamWriter:
             event(
                 "start",
                 requestId=execution.request,
-                conversationId=str(execution.conversation),
+                conversationId=str(execution.conversation)
+                if execution.conversation is not None
+                else None,
             )
         )
         await self._send(event("ready", userMessageId=str(execution.user_message)))
+
+    async def stage(self, stage: str, label: str):
+        await self._send(event("stage", stage=stage, label=label))
+
+    async def result(self, **payload):
+        await self._send(event("result", **payload))
 
     async def replay(self, payload):
         await self._send(event("start", **payload))

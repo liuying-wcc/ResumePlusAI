@@ -1,7 +1,19 @@
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+
+RecommendModuleKind = Literal[
+    "BASIC",
+    "SUMMARY",
+    "EDU",
+    "WORK",
+    "INTERN",
+    "PROJECT",
+    "OPENSOURCE",
+    "SKILL",
+    "HONORS",
+]
 
 
 class Owner(BaseModel):
@@ -23,9 +35,43 @@ class ModuleReference(BaseModel):
     id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
 
 
+class JobContext(BaseModel):
+    """Java 侧已剔除个人备注 notes 后的目标岗位脱敏上下文。"""
+
+    model_config = ConfigDict(extra="forbid")
+    jobId: PositiveInt
+    company: str = ""
+    title: str = ""
+    department: str = ""
+    city: str = ""
+    salary: str = ""
+    description: str = ""
+
+
 class ChatRequest(RunRequest):
     resumeId: PositiveInt
     references: list[ModuleReference] = Field(default_factory=list)
+    allowReadProfile: bool = False
+    job: JobContext | None = None
+    basicIntent: dict[str, str] = Field(default_factory=dict)
+
+
+class ConfirmedModule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    moduleType: RecommendModuleKind
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class RecommendStepRequest(Owner):
+    """Java AiRecommendInternalDTO 对应的单步推荐请求（必须关联有效在用岗位）。"""
+
+    requestId: UUID
+    resumeId: PositiveInt
+    modelCode: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")
+    moduleType: RecommendModuleKind
+    job: JobContext
+    materials: list[dict[str, Any]] = Field(default_factory=list)
+    confirmedModules: list[ConfirmedModule] = Field(default_factory=list, max_length=9)
 
 
 class Query(Owner):

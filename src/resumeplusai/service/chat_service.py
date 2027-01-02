@@ -54,15 +54,25 @@ def _safe_error(exc):
 
 async def execute(req: ChatRequest, writer: StreamWriter):
     chat = ResumeChat(req, writer)
-    runner = AgentRunner(
-        ExecutionPolicy(
-            model_timeout_seconds=settings.model_timeout_seconds,
-            run_timeout_seconds=settings.chat_timeout_seconds,
-            flush_interval_ms=settings.message_flush_interval_ms,
-        )
+    policy = ExecutionPolicy(
+        model_timeout_seconds=settings.model_timeout_seconds,
+        run_timeout_seconds=settings.chat_timeout_seconds,
+        flush_interval_ms=settings.message_flush_interval_ms,
     )
+    runner = AgentRunner(policy)
     try:
         config = await get_config(req.modelCode, req.userId, settings)
+        decision = await chat.classify(config)
+        if decision.intent == "OUT_OF_SCOPE":
+            execution, detail = await chat.short_circuit_refusal(config, policy)
+            try:
+                count = await context_service.saved_tokens(
+                    config, execution.conversation, req
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning("context estimate failed type=%s", type(exc).__name__)
+                count = None
+            return await writer.done(detail, config.limit, count)
         result = await runner.run(
             config, prepare=chat.prepare, finish=chat.finish, error_handler=_safe_error
         )

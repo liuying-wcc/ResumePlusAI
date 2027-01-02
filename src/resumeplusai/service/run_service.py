@@ -38,7 +38,9 @@ class Replay(Exception):
     def __init__(self, run):
         self.payload = {
             "requestId": run.request_id,
-            "conversationId": str(run.conversation_id),
+            "conversationId": str(run.conversation_id)
+            if run.conversation_id is not None
+            else None,
             "status": run.status,
             "assistantMessageId": str(run.final_message_id)
             if run.final_message_id
@@ -81,6 +83,7 @@ async def prepare(
                 run_config={
                     "policy": asdict(policy),
                     "tools": schemas,
+                    "allowReadProfile": bool(getattr(req, "allowReadProfile", False)),
                 },
                 request_id=str(req.requestId),
                 client_message_id=req.clientMessageId,
@@ -180,6 +183,27 @@ async def _finish_locked(
     if status == ChatRunStatus.SUCCEEDED:
         run.final_message_id = message_id
     return status
+
+
+async def complete_static_reply(execution: Execution, content: str) -> dict:
+    """越界请求确定性拒答落库：不发起主模型调用（0 计费、0 越狱面），正常闭环会话与消息记录。"""
+    async with Session.begin() as db:
+        run = await runs.lock(db, execution.run)
+        if not run or run.status not in ACTIVE_RUNS:
+            raise ChatError("CANCELLED", "执行已停止")
+        message = await message_mapper.assistant(db, run.id, execution.assistant)
+        if not message:
+            raise ChatError("SAVE_FAILED", "回答记录不存在")
+        timestamp = now()
+        message.content = content
+        message.status = MessageStatus.COMPLETED
+        message.completed_at = timestamp
+        run.status = ChatRunStatus.SUCCEEDED
+        run.final_message_id = message.id
+        run.finished_at = timestamp
+        await db.flush()
+        refreshed = await message_mapper.refresh(db, execution.assistant)
+    return terminal_detail(refreshed) if refreshed else {}
 
 
 async def finish(

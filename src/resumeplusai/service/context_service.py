@@ -12,10 +12,11 @@ from ..agent.messages import (
     UserMessage,
     serialize,
 )
-from ..business.registry import tools_for
+from ..business.registry import context_messages, tools_for
 from ..core.contracts import ChatError
 from ..llm.schema_adapter import adapt_tools
 from ..prompts import system_prompt
+from ..prompts.templates import append_context_pairs
 from ..schema.vo import ContextUsage
 
 
@@ -54,7 +55,10 @@ def _estimate(
     system = serialize(
         SystemMessage(system_prompt(request) if prompt is None else prompt)
     )
-    history = [serialize(m) for m in history_messages(rows)]
+    injected_history = append_context_pairs(
+        history_messages(rows), context_messages(request)
+    )
+    history = [serialize(m) for m in injected_history]
     count = builder.count([system, *history])
     allowed = count <= config.limit * threshold
     usage = ContextUsage(
